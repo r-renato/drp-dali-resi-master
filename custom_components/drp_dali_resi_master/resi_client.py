@@ -10,6 +10,7 @@ This module does not depend on Home Assistant.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 import logging
@@ -23,6 +24,8 @@ _REPLY = re.compile(r"^#(?:\d+,)?([A-Z0-9]+)(?::(.*))?$")
 RECONNECT_BACKOFF = 5.0
 # Paced requests needed in a row before pacing becomes the default.
 PACED_THRESHOLD = 3
+# Pauses before sending again a request that the gateway rejected.
+REJECTED_RETRY_DELAYS = (0.1, 0.3, 0.8)
 
 
 class ResiError(Exception):
@@ -82,10 +85,30 @@ class ResiClient:
             await self._disconnect()
 
     async def request(self, command: str, expect: str, *, poll: bool = False) -> Reply:
-        """Send a command and return the reply called ``expect``."""
+        """Send a command and return the reply called ``expect``.
+
+        The gateway sometimes rejects a valid request, for instance while the
+        lamps are powering up, so a rejected request is sent again.
+        """
         if not poll:
+            # Keep the bus while waiting: a newer command must not be undone by
+            # the repetition of an older one.
             async with self._bus:
-                return await self._request(command, expect)
+                return await self._retry_rejected(
+                    lambda: self._request(command, expect)
+                )
+        return await self._retry_rejected(lambda: self._poll_request(command, expect))
+
+    async def _retry_rejected(self, send: Callable[[], Awaitable[Reply]]) -> Reply:
+        for delay in REJECTED_RETRY_DELAYS:
+            try:
+                return await send()
+            except ResiCommandError as err:
+                _LOGGER.debug("%s, trying again in %s s", err, delay)
+            await asyncio.sleep(delay)
+        return await send()
+
+    async def _poll_request(self, command: str, expect: str) -> Reply:
         async with self._poll, self._bus:
             if (
                 self._writer is None
@@ -117,7 +140,8 @@ class ResiClient:
             else:
                 self._note_pacing(rescued=paced and not self._paced)
                 if reply.name == "ERR":
-                    raise ResiCommandError(f"The gateway rejected {command}")
+                    detail = f" ({','.join(reply.fields)})" if reply.fields else ""
+                    raise ResiCommandError(f"The gateway rejected {command}{detail}")
                 return reply
         await self._disconnect()
         raise ResiConnectionError(

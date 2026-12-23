@@ -7,6 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import pytest
 
+from custom_components.drp_dali_resi_master import coordinator
 from custom_components.drp_dali_resi_master.light import from_dali, to_dali
 
 from .conftest import lamp, wait_for
@@ -20,9 +21,9 @@ async def call(hass: HomeAssistant, service: str, entity: str, **data: object) -
 
 
 async def refresh(hass: HomeAssistant, entry, address: int) -> None:
-    for coordinator in entry.runtime_data.lamps.values():
-        if coordinator.address == address:
-            await coordinator.async_refresh()
+    for lamp_coordinator in entry.runtime_data.lamps.values():
+        if lamp_coordinator.address == address:
+            await lamp_coordinator.async_refresh()
     await hass.async_block_till_done()
 
 
@@ -143,18 +144,18 @@ async def test_poll_in_progress_does_not_undo_command(
     hass: HomeAssistant, setup_gateway, gateway: FakeGateway, monkeypatch
 ) -> None:
     entry = await setup_gateway()
-    coordinator = next(iter(entry.runtime_data.lamps.values()))
-    original = coordinator._async_read
+    lamp_coordinator = next(iter(entry.runtime_data.lamps.values()))
+    original = lamp_coordinator._async_read
 
     async def slow_read():
         state = await original()
         await call(hass, "turn_on", "light.bri", brightness=100)
         return state
 
-    monkeypatch.setattr(coordinator, "_async_read", slow_read)
-    await coordinator.async_refresh()
+    monkeypatch.setattr(lamp_coordinator, "_async_read", slow_read)
+    await lamp_coordinator.async_refresh()
     assert hass.states.get("light.bri").state == "on"
-    coordinator._async_cancel_verify()
+    lamp_coordinator._async_cancel_verify()
 
 
 async def test_missing_lamp(
@@ -230,3 +231,55 @@ async def test_unreachable_gateway_is_retried_and_unload(
     assert await hass.config_entries.async_reload(entry.entry_id)
     assert entry.state is ConfigEntryState.LOADED
     await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_rejected_requests_are_repeated(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    """The real gateway answers ERR now and then to valid requests."""
+    entry = await setup_gateway()
+    gateway.reject_next = 3
+    await refresh(hass, entry, 1)
+    assert hass.states.get("light.cct").attributes["lamp_errors"] == 0
+    gateway.reject_next = 2
+    await call(hass, "turn_on", "light.bri", brightness=255)
+    assert gateway.lamps[0].level == 254
+
+
+async def test_lamp_recovers_soon_after_a_failed_read(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway, monkeypatch
+) -> None:
+    """A lamp does not wait for its polling interval, one hour here."""
+    entry = await setup_gateway()
+    monkeypatch.setattr(coordinator, "MISS_RETRY_DELAY", 0.05)
+    monkeypatch.setattr(coordinator, "UNAVAILABLE_RETRY_DELAY", 0.1)
+    gateway.reject_next = 4
+    await refresh(hass, entry, 1)
+    assert hass.states.get("light.cct").state == "on"
+    gateway.lamps[1].present = False
+    await wait_for(lambda: hass.states.get("light.cct").state == "unavailable")
+    gateway.lamps[1].present = True
+    await wait_for(lambda: hass.states.get("light.cct").state == "on")
+
+
+async def test_single_missing_answer_is_not_a_miss(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    entry = await setup_gateway()
+    gateway.no_answer_next = 1
+    await refresh(hass, entry, 1)
+    assert hass.states.get("light.cct").attributes["lamp_errors"] == 0
+
+
+async def test_power_on_with_rejected_requests(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway, monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr(coordinator, "MISS_RETRY_DELAY", 0.05)
+    hass.states.async_set("switch.power", "off")
+    await setup_gateway(
+        (lamp("Con", 1, "brightness", switch_constraint="switch.power"),)
+    )
+    gateway.reject_next = 6
+    hass.states.async_set("switch.power", "on")
+    await wait_for(lambda: hass.states.get("light.con").state == "on")
+    assert "Error fetching" not in caplog.text

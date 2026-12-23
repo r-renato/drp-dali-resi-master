@@ -39,6 +39,12 @@ MAX_MISSES = 3
 # Delay of the check that follows a command or the power-on of a lamp.
 VERIFY_DELAY = 2.0
 POWER_ON_DELAY = 1.0
+# A lamp that did not answer is read again soon, whatever its polling interval,
+# and a little less often once it is unavailable.
+MISS_RETRY_DELAY = 5.0
+UNAVAILABLE_RETRY_DELAY = 30.0
+# Times that a query is sent before the lamp is considered silent.
+QUERY_ATTEMPTS = 2
 # Checks during a fade before the reported level is trusted anyway.
 MAX_FADE_CHECKS = 10
 
@@ -174,15 +180,18 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             state = await self._async_read()
         except ResiError as err:
             self.error_count += 1
+            self._async_schedule_verify(UNAVAILABLE_RETRY_DELAY)
             raise UpdateFailed(str(err)) from err
         if commands != self._commands:
             return self.data
         if state is None:
             self.error_count += 1
             self._misses += 1
-            if self.data is None or self._misses >= MAX_MISSES:
-                raise UpdateFailed(f"No answer from DALI address {self.address}")
-            return self.data
+            if self._misses < MAX_MISSES:
+                self._async_schedule_verify(MISS_RETRY_DELAY)
+                return self.data
+            self._async_schedule_verify(UNAVAILABLE_RETRY_DELAY)
+            raise UpdateFailed(f"No answer from DALI address {self.address}")
         self._misses = 0
         return state
 
@@ -193,7 +202,9 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         await self._async_read_info()
         previous = self.data or LampState()
         level = await self._async_query(Query.ACTUAL_LEVEL)
-        if level is None or level == MASK:
+        if level is None:
+            return None
+        if level == MASK:
             level = previous.level
         level = self._settle_level(status, level, previous.level)
 
@@ -240,7 +251,16 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             info.max_level = await self._async_query(Query.MAX_LEVEL)
 
     async def _async_query(self, query: Query) -> int | None:
-        return await self.gateway.query(self.address, query, poll=True)
+        """Query the lamp; None when it does not give a valid answer."""
+        for _ in range(QUERY_ATTEMPTS):
+            try:
+                answer = await self.gateway.query(self.address, query, poll=True)
+            except ResiCommandError as err:
+                _LOGGER.debug("Address %s: %s", self.address, err)
+                return None
+            if answer is not None:
+                return answer
+        return None
 
     # Commands
 

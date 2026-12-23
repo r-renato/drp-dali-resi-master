@@ -26,6 +26,7 @@ def _setup(
     monkeypatch.setattr(coordinator, "VERIFY_DELAY", 0.05)
     monkeypatch.setattr(coordinator, "POWER_ON_DELAY", 0.05)
     monkeypatch.setattr(resi_client, "RECONNECT_BACKOFF", 0.1)
+    monkeypatch.setattr(resi_client, "REJECTED_RETRY_DELAYS", (0.01, 0.01, 0.01))
     # async_call_later defaults are bound at definition time.
     monkeypatch.setattr(
         coordinator.LampCoordinator._async_schedule_verify, "__defaults__", (0.05,)

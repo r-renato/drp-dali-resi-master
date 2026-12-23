@@ -40,6 +40,8 @@ class FakeGateway:
         self.unit_prefix = False
         self.silent = False
         self.mute_next = 0
+        self.reject_next = 0
+        self.no_answer_next = 0
         self.short_tc = False
         self.require_wakeup = False
         self.port = 0
@@ -94,6 +96,12 @@ class FakeGateway:
             writer.close()
 
     def _handle(self, request: str) -> str:
+        if self.reject_next and "LAMP" in request:
+            self.reject_next -= 1
+            return "ERR"
+        if self.no_answer_next and "ANSWER" in request:
+            self.no_answer_next -= 1
+            return NO_ANSWER
         match = _REQUEST.match(request)
         if not match:
             return "ERR"
