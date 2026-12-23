@@ -1,2 +1,4 @@
-pytest-homeassistant-custom-component
+pytest-homeassistant-custom-component==0.13.375
+# Version required by the Home Assistant release above; pip would pick a newer one.
+habluetooth==7.1.2
 ruff
