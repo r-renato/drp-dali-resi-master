@@ -1,6 +1,6 @@
 """Config flow and import of the version 1 YAML."""
 
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import (
@@ -9,9 +9,14 @@ from homeassistant.helpers import (
     issue_registry as ir,
 )
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockEntity,
+    MockEntityPlatform,
+)
 
-from custom_components.drp_light_dali_master.const import DOMAIN
+from custom_components.drp_dali_resi_master.const import DOMAIN, LEGACY_DOMAIN
 
 from .fake_gateway import FakeGateway
 
@@ -117,9 +122,9 @@ async def test_yaml_import_keeps_entities(
     registry = er.async_get(hass)
     for unique_id, name in (("luce_sala_0", "rinominata"), ("mio_id", "bagno")):
         registry.async_get_or_create(
-            "light", DOMAIN, unique_id, suggested_object_id=name
+            "light", LEGACY_DOMAIN, unique_id, suggested_object_id=name
         )
-    MockConfigEntry(domain=DOMAIN, version=1, data={}).add_to_hass(hass)
+    MockConfigEntry(domain=LEGACY_DOMAIN, data={}).add_to_hass(hass)
 
     config = {
         DOMAIN: [
@@ -141,6 +146,8 @@ async def test_yaml_import_keeps_entities(
     entries = hass.config_entries.async_entries(DOMAIN)
     assert [entry.title for entry in entries] == ["Casa"]
     assert len(entries[0].subentries) == 3
+    assert not hass.config_entries.async_entries(LEGACY_DOMAIN)
+    assert {e.platform for e in registry.entities.values()} == {DOMAIN}
     assert {e.entity_id: e.unique_id for e in registry.entities.values()} == {
         "light.rinominata": "luce_sala_0",
         "light.bagno": "mio_id",
@@ -159,7 +166,6 @@ async def test_yaml_is_imported_once(hass: HomeAssistant, gateway: FakeGateway) 
     config = {DOMAIN: [yaml(gateway.port, {"name": "Luce", "slave": 0})]}
     existing = MockConfigEntry(
         domain=DOMAIN,
-        version=2,
         unique_id=f"127.0.0.1:{gateway.port}",
         data={"host": "127.0.0.1", "port": gateway.port},
     )
@@ -167,3 +173,42 @@ async def test_yaml_is_imported_once(hass: HomeAssistant, gateway: FakeGateway) 
     assert await async_setup_component(hass, DOMAIN, config)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.config_entries.async_entries(DOMAIN) == [existing]
+
+
+async def test_entities_of_a_legacy_config_entry(
+    hass: HomeAssistant, setup_gateway
+) -> None:
+    """The lamps of version 2 survive the removal of its config entry."""
+    legacy = MockConfigEntry(domain=LEGACY_DOMAIN, data={"host": "x"})
+    legacy.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=legacy.entry_id, identifiers={(LEGACY_DOMAIN, "id_1")}
+    )
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "light",
+        LEGACY_DOMAIN,
+        "id_1",
+        suggested_object_id="mia",
+        config_entry=legacy,
+        device_id=device.id,
+    )
+    entry = await setup_gateway()
+    assert hass.states.get("light.mia").state == "on"
+    await hass.config_entries.async_remove(legacy.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("light.mia").state == "on"
+    assert registry.async_get("light.mia").config_entry_id == entry.entry_id
+
+
+async def test_legacy_integration_still_running(
+    hass: HomeAssistant, setup_gateway
+) -> None:
+    """No duplicates are created next to the lamps of the old integration."""
+    platform = MockEntityPlatform(hass, domain="light", platform_name=LEGACY_DOMAIN)
+    await platform.async_add_entities([MockEntity(unique_id="id_1", name="Vecchia")])
+    with pytest.raises(AssertionError):
+        await setup_gateway()
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert len(er.async_get(hass).entities) == 1

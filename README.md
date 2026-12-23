@@ -1,4 +1,4 @@
-# DRP DALI Master (RESI)
+# DALI RESI Master (DRP)
 
 Integrazione Home Assistant per le lampade DALI collegate a un gateway RESI DALI
 Ethernet, tramite il protocollo ASCII su TCP.
@@ -10,14 +10,14 @@ Ethernet, tramite il protocollo ASCII su TCP.
 - Lampade alimentate da un interruttore: risultano non disponibili, e non vengono
   lette, finché l'interruttore è spento.
 
-Richiede Home Assistant 2026.3 o successivo.
+Richiede Home Assistant 2026.12 o successivo.
 
 ## Installazione
 
 Con HACS: aggiungi `https://github.com/r-renato/drp-dali-resi-master` come
 repository personalizzato di tipo *Integrazione*, installa e riavvia.
 
-A mano: copia `custom_components/drp_light_dali_master` nella cartella
+A mano: copia `custom_components/drp_dali_resi_master` nella cartella
 `custom_components` della configurazione e riavvia.
 
 Poi, da **Impostazioni > Dispositivi e servizi**, aggiungi l'integrazione,
@@ -26,22 +26,28 @@ DALI (0-63).
 
 ## Aggiornamento dalla versione 1 (YAML)
 
-Il dominio è sempre `drp_light_dali_master`, quindi la nuova cartella sostituisce
-la vecchia.
+La versione 3 ha un nuovo dominio: `drp_dali_resi_master` al posto di
+`drp_light_dali_master`.
 
 1. Fai un backup della configurazione.
-2. Sostituisci **tutta** la cartella `custom_components/drp_light_dali_master`.
-3. Riavvia senza toccare lo YAML: gateway e lampade vengono importati una volta
-   sola. Le entità restano le stesse, con `entity_id`, storico e
+2. Elimina la cartella `custom_components/drp_light_dali_master` e installa la
+   nuova, `custom_components/drp_dali_resi_master`.
+3. In `configuration.yaml` rinomina la chiave `drp_light_dali_master:` in
+   `drp_dali_resi_master:`, lasciando invariato il contenuto.
+4. Riavvia: gateway e lampade vengono importati una volta sola. Le entità passano
+   alla nuova integrazione con lo stesso `entity_id`, lo storico e le
    personalizzazioni.
-4. Controlla che ci siano tutte le lampade, poi rimuovi il blocco
-   `drp_light_dali_master` dallo YAML e riavvia.
+5. Controlla che ci siano tutte le lampade, poi rimuovi il blocco
+   `drp_dali_resi_master` dallo YAML e riavvia.
+
+Se avevi provato la versione 2, segui gli stessi passi e alla fine elimina la voce
+della vecchia integrazione da **Impostazioni > Dispositivi e servizi**.
 
 Per tornare alla versione 1, ripristina il backup del punto 1.
 
 ### Cosa cambia nel comportamento
 
-| | Versione 1 | Versione 2 |
+| | Versione 1 | Versione 3 |
 |---|---|---|
 | Cambio di colore senza luminosità | porta la lampada al massimo | mantiene il livello attuale |
 | Luminosità | valore 0-255 inviato così com'è | convertita nella scala DALI 0-254 |
@@ -59,7 +65,7 @@ Per vedere tutte le richieste e le risposte del gateway:
 ```yaml
 logger:
   logs:
-    custom_components.drp_light_dali_master: debug
+    custom_components.drp_dali_resi_master: debug
 ```
 
 Se il gateway risponde solo a richieste lente, l'integrazione se ne accorge e

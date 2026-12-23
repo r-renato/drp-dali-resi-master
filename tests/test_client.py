@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator
 
 import pytest
 
-from custom_components.drp_light_dali_master.resi_client import (
+from custom_components.drp_dali_resi_master.resi_client import (
     PACED_THRESHOLD,
     Reply,
     ResiClient,
@@ -13,7 +13,7 @@ from custom_components.drp_light_dali_master.resi_client import (
     ResiConnectionError,
     parse_reply,
 )
-from custom_components.drp_light_dali_master.resi_gateway import Query, ResiGateway
+from custom_components.drp_dali_resi_master.resi_gateway import Query, ResiGateway
 
 from .fake_gateway import FakeGateway
 

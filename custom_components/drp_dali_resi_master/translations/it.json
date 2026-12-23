@@ -103,6 +103,9 @@
   "exceptions": {
     "command_failed": {
       "message": "Comando DALI non riuscito: {error}"
+    },
+    "legacy_running": {
+      "message": "La vecchia integrazione `{domain}` è ancora in funzione. Rimuovi la sua cartella e il suo blocco YAML, poi riavvia Home Assistant."
     }
   },
   "issues": {

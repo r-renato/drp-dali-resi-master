@@ -11,8 +11,8 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components  # noqa: F401  (makes Home Assistant find this repo)
-from custom_components.drp_light_dali_master import coordinator, resi_client
-from custom_components.drp_light_dali_master.const import DOMAIN
+from custom_components.drp_dali_resi_master import coordinator, resi_client
+from custom_components.drp_dali_resi_master.const import DOMAIN
 
 from .fake_gateway import FakeGateway, FakeLamp
 
@@ -86,7 +86,6 @@ def setup_gateway(
     ) -> MockConfigEntry:
         entry = MockConfigEntry(
             domain=DOMAIN,
-            version=2,
             title="Gateway",
             unique_id=f"127.0.0.1:{gateway.port}",
             data={"host": "127.0.0.1", "port": gateway.port, "timeout": 0.3},

@@ -86,12 +86,8 @@ class DaliLight(CoordinatorEntity[LampCoordinator], LightEntity):
             identifiers={(DOMAIN, str(subentry.unique_id))},
             name=subentry.title,
             model="DALI lamp",
+            via_device_id=entry.runtime_data.device_id,
         )
-        # "via_device" is deprecated since Home Assistant 2026.8.
-        if "via_device_id" in DeviceInfo.__annotations__:
-            self._attr_device_info["via_device_id"] = entry.runtime_data.device_id
-        else:
-            self._attr_device_info["via_device"] = (DOMAIN, entry.entry_id)
 
     @property
     def available(self) -> bool:

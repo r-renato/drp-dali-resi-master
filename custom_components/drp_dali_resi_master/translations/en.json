@@ -103,6 +103,9 @@
   "exceptions": {
     "command_failed": {
       "message": "The DALI command failed: {error}"
+    },
+    "legacy_running": {
+      "message": "The previous integration `{domain}` is still running. Remove its folder and its YAML block, then restart Home Assistant."
     }
   },
   "issues": {

@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 import pytest
 
-from custom_components.drp_light_dali_master.light import from_dali, to_dali
+from custom_components.drp_dali_resi_master.light import from_dali, to_dali
 
 from .conftest import lamp, wait_for
 from .fake_gateway import FakeGateway

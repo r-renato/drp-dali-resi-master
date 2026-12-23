@@ -122,7 +122,7 @@ async def _async_check_gateway(host: str, port: int) -> str | None:
 class DaliConfigFlow(ConfigFlow, domain=DOMAIN):
     """Add or change a gateway."""
 
-    VERSION = 2
+    VERSION = 1
 
     @classmethod
     @callback

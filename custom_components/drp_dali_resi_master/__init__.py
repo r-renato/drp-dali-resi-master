@@ -19,11 +19,12 @@ from homeassistant.const import (
     CONF_UNIQUE_ID,
     Platform,
 )
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
+    entity_registry as er,
     issue_registry as ir,
 )
 from homeassistant.helpers.typing import ConfigType
@@ -40,6 +41,7 @@ from .const import (
     DEFAULT_TIMEOUT,
     DOMAIN,
     LEGACY_COLOR_MODES,
+    LEGACY_DOMAIN,
     MANUFACTURER,
     MAX_ADDRESS,
     MODEL,
@@ -90,7 +92,7 @@ CONFIG_SCHEMA = vol.Schema(
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Import the YAML configuration of version 1."""
-    for entry in hass.config_entries.async_entries(DOMAIN):
+    for entry in hass.config_entries.async_entries(LEGACY_DOMAIN):
         # Version 1 could create an empty entry that did nothing.
         if CONF_HOST not in entry.data:
             _LOGGER.info("Removing the empty config entry left by version 1")
@@ -131,6 +133,7 @@ def _merge_gateways(gateways: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 async def async_setup_entry(hass: HomeAssistant, entry: DaliConfigEntry) -> bool:
     """Connect to a gateway and set up its lamps."""
+    _async_take_over_entities(hass, entry)
     client = ResiClient(
         entry.data[CONF_HOST],
         entry.data[CONF_PORT],
@@ -177,6 +180,41 @@ async def async_setup_entry(hass: HomeAssistant, entry: DaliConfigEntry) -> bool
 
     entry.async_create_background_task(hass, first_refresh(), f"{DOMAIN} first refresh")
     return True
+
+
+@callback
+def _async_take_over_entities(hass: HomeAssistant, entry: DaliConfigEntry) -> None:
+    """Move here the entities that the lamps had under the previous domain.
+
+    They keep entity_id, history and customisations.
+    """
+    registry = er.async_get(hass)
+    for subentry in entry.subentries.values():
+        if not subentry.unique_id:
+            continue
+        entity_id = registry.async_get_entity_id(
+            Platform.LIGHT, LEGACY_DOMAIN, subentry.unique_id
+        )
+        if entity_id is None or registry.async_get_entity_id(
+            Platform.LIGHT, DOMAIN, subentry.unique_id
+        ):
+            continue
+        try:
+            registry.async_update_entity_platform(
+                entity_id,
+                DOMAIN,
+                new_config_entry_id=entry.entry_id,
+                new_config_subentry_id=subentry.subentry_id,
+                new_device_id=None,
+            )
+        except ValueError as err:
+            # Going on would create a duplicate of every lamp.
+            raise ConfigEntryError(
+                translation_domain=DOMAIN,
+                translation_key="legacy_running",
+                translation_placeholders={"domain": LEGACY_DOMAIN},
+            ) from err
+        _LOGGER.info("Took over %s from %s", entity_id, LEGACY_DOMAIN)
 
 
 async def _async_reload(hass: HomeAssistant, entry: DaliConfigEntry) -> None:

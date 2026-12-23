@@ -1,10 +1,12 @@
-"""Constants for the DRP DALI Master integration."""
+"""Constants for the DALI RESI Master (DRP) integration."""
 
 from __future__ import annotations
 
 from typing import Final
 
-DOMAIN: Final = "drp_light_dali_master"
+DOMAIN: Final = "drp_dali_resi_master"
+# Domain of the previous versions, whose entities are taken over.
+LEGACY_DOMAIN: Final = "drp_light_dali_master"
 
 MANUFACTURER: Final = "RESI"
 MODEL: Final = "DALI ETH"
