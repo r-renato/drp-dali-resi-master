@@ -1,0 +1,232 @@
+"""Behaviour of the lights."""
+
+import asyncio
+
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+import pytest
+
+from custom_components.drp_light_dali_master.light import from_dali, to_dali
+
+from .conftest import lamp, wait_for
+from .fake_gateway import FakeGateway
+
+
+async def call(hass: HomeAssistant, service: str, entity: str, **data: object) -> None:
+    await hass.services.async_call(
+        "light", service, {"entity_id": entity, **data}, blocking=True
+    )
+
+
+async def refresh(hass: HomeAssistant, entry, address: int) -> None:
+    for coordinator in entry.runtime_data.lamps.values():
+        if coordinator.address == address:
+            await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+
+def test_scaling() -> None:
+    assert (to_dali(0), to_dali(1), to_dali(255)) == (0, 1, 254)
+    assert (from_dali(0), from_dali(1), from_dali(254)) == (0, 1, 255)
+    assert all(to_dali(from_dali(level)) == level for level in range(255))
+
+
+async def test_initial_state(hass: HomeAssistant, setup_gateway) -> None:
+    await setup_gateway()
+    assert hass.states.get("light.bri").state == "off"
+    assert hass.states.get("light.relay").state == "off"
+    cct = hass.states.get("light.cct")
+    assert (cct.state, cct.attributes["color_temp_kelvin"]) == ("on", 4000)
+    assert hass.states.get("light.rgb").attributes["rgb_color"] == (10, 20, 30)
+    rgbww = hass.states.get("light.rgbww").attributes
+    assert rgbww["rgbww_color"] == (10, 20, 30, 40, 50)
+    assert rgbww["lamp_device_type"] == "(8) Color lamp control gear"
+    assert rgbww["lamp_control_gear"] is True
+    assert rgbww["lamp_failure"] is False
+
+
+async def test_turn_on_with_brightness_is_on_at_once(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    await setup_gateway()
+    gateway.requests.clear()
+    await call(hass, "turn_on", "light.bri", brightness=128)
+    state = hass.states.get("light.bri")
+    assert (state.state, state.attributes["brightness"]) == ("on", 128)
+    assert gateway.requests == ["#LAMP ARC POWER:0=127"]
+
+
+async def test_turn_on_and_off(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    await setup_gateway()
+    gateway.lamps[0].max_level = 200
+    await call(hass, "turn_on", "light.bri")
+    assert hass.states.get("light.bri").attributes["brightness"] == from_dali(200)
+    await call(hass, "turn_off", "light.bri")
+    assert hass.states.get("light.bri").state == "off"
+    assert gateway.lamps[0].level == 0
+    await call(hass, "turn_on", "light.relay")
+    assert hass.states.get("light.relay").state == "on"
+
+
+async def test_turn_off_is_repeated_if_ignored(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    await setup_gateway()
+    gateway.lamps[1].ignore_off = 1
+    await call(hass, "turn_off", "light.cct")
+    assert gateway.lamps[1].level == 0
+    gateway.lamps[2].ignore_off = 2
+    await call(hass, "turn_off", "light.rgb")
+    assert hass.states.get("light.rgb").state == "on"
+
+
+async def test_colour_keeps_level(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    await setup_gateway()
+    await call(hass, "turn_on", "light.cct", color_temp_kelvin=3000)
+    await call(hass, "turn_on", "light.rgb", rgb_color=[255, 0, 128])
+    await call(hass, "turn_on", "light.rgbww", rgbww_color=[1, 2, 3, 4, 5])
+    assert [gateway.lamps[i].level for i in (1, 2, 3)] == [100, 100, 100]
+    assert gateway.lamps[1].mirek == 333
+    assert "#LAMP RGBWAF:2,100,254,0,127,0,0" in gateway.requests
+    assert gateway.lamps[3].channels[:5] == [1, 2, 3, 4, 5]
+    assert hass.states.get("light.cct").attributes["color_temp_kelvin"] == 3000
+
+
+async def test_colour_and_level_in_one_command(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    await setup_gateway()
+    gateway.requests.clear()
+    await call(hass, "turn_on", "light.cct", color_temp_kelvin=5000, brightness_pct=50)
+    assert gateway.requests == ["#LAMP TC KELVIN:1,127,5000"]
+    gateway.requests.clear()
+    await call(hass, "turn_on", "light.rgbww", brightness=255)
+    assert gateway.requests == ["#LAMP RGBWAF:3,254,10,20,30,40,50"]
+
+
+async def test_changes_made_elsewhere_are_read(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    entry = await setup_gateway()
+    gateway.lamps[1].mirek = 200
+    gateway.lamps[1].level = 33
+    gateway.lamps[2].channels[:3] = [1, 2, 3]
+    gateway.lamps[2].failure = True
+    await refresh(hass, entry, 1)
+    await refresh(hass, entry, 2)
+    cct = hass.states.get("light.cct").attributes
+    assert (cct["color_temp_kelvin"], cct["brightness"]) == (5000, 33)
+    rgb = hass.states.get("light.rgb").attributes
+    assert (rgb["rgb_color"], rgb["lamp_failure"]) == ((1, 2, 3), True)
+
+
+async def test_fade_shows_target(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    entry = await setup_gateway()
+    await call(hass, "turn_on", "light.bri", brightness=200)
+    gateway.lamps[0].fading, gateway.lamps[0].level = True, 20
+    await refresh(hass, entry, 0)
+    assert hass.states.get("light.bri").attributes["brightness"] == 200
+    gateway.lamps[0].fading, gateway.lamps[0].level = False, 180
+    await wait_for(
+        lambda: hass.states.get("light.bri").attributes["brightness"] == from_dali(180)
+    )
+
+
+async def test_poll_in_progress_does_not_undo_command(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway, monkeypatch
+) -> None:
+    entry = await setup_gateway()
+    coordinator = next(iter(entry.runtime_data.lamps.values()))
+    original = coordinator._async_read
+
+    async def slow_read():
+        state = await original()
+        await call(hass, "turn_on", "light.bri", brightness=100)
+        return state
+
+    monkeypatch.setattr(coordinator, "_async_read", slow_read)
+    await coordinator.async_refresh()
+    assert hass.states.get("light.bri").state == "on"
+    coordinator._async_cancel_verify()
+
+
+async def test_missing_lamp(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    entry = await setup_gateway()
+    gateway.lamps[1].present = False
+    for expected in ("on", "on", "unavailable"):
+        await refresh(hass, entry, 1)
+        assert hass.states.get("light.cct").state == expected
+    gateway.lamps[1].present = True
+    await refresh(hass, entry, 1)
+    assert hass.states.get("light.cct").state == "on"
+
+
+async def test_gateway_outage(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    entry = await setup_gateway()
+    port = gateway.port
+    await gateway.stop()
+    with pytest.raises(HomeAssistantError):
+        await call(hass, "turn_on", "light.bri")
+    await refresh(hass, entry, 0)
+    assert hass.states.get("light.bri").state == "unavailable"
+    await gateway.start(port)
+    await asyncio.sleep(0.15)
+    await refresh(hass, entry, 0)
+    assert hass.states.get("light.bri").state == "off"
+    await call(hass, "turn_on", "light.bri", brightness=10)
+    assert gateway.lamps[0].level == 10
+
+
+async def test_constraint_already_on_at_startup(
+    hass: HomeAssistant, setup_gateway
+) -> None:
+    hass.states.async_set("switch.power", "on")
+    await setup_gateway(
+        (lamp("Con", 1, "brightness", switch_constraint="switch.power"),)
+    )
+    assert hass.states.get("light.con").state == "on"
+
+
+async def test_constraint(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    hass.states.async_set("switch.power", "off")
+    entry = await setup_gateway(
+        (lamp("Con", 1, "brightness", switch_constraint="switch.power"),)
+    )
+    assert hass.states.get("light.con").state == "unavailable"
+    assert not [r for r in gateway.requests if "LAMP" in r]
+    hass.states.async_set("switch.power", "on")
+    await wait_for(lambda: hass.states.get("light.con").state == "on")
+    hass.states.async_set("switch.power", "off")
+    await hass.async_block_till_done()
+    assert hass.states.get("light.con").state == "unavailable"
+    gateway.requests.clear()
+    await refresh(hass, entry, 1)
+    assert not gateway.requests
+
+
+async def test_unreachable_gateway_is_retried_and_unload(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    entry = await setup_gateway()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    port = gateway.port
+    await gateway.stop()
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    await gateway.start(port)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.state is ConfigEntryState.LOADED
+    await hass.async_block_till_done(wait_background_tasks=True)

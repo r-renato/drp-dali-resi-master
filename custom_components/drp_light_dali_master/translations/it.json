@@ -1,0 +1,114 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Gateway DALI RESI",
+        "description": "Usa la porta TCP del protocollo ASCII.",
+        "data": {
+          "name": "Nome",
+          "host": "Host",
+          "port": "Porta"
+        }
+      },
+      "reconfigure": {
+        "title": "Modifica il gateway",
+        "data": {
+          "name": "Nome",
+          "host": "Host",
+          "port": "Porta"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossibile connettersi al gateway",
+      "no_reply": "Connesso, ma nessuna risposta nel protocollo ASCII RESI"
+    },
+    "abort": {
+      "already_configured": "Questo gateway è già configurato",
+      "reconfigure_successful": "Modifiche salvate"
+    }
+  },
+  "config_subentries": {
+    "lamp": {
+      "entry_type": "Lampada DALI",
+      "initiate_flow": {
+        "user": "Aggiungi lampada",
+        "reconfigure": "Modifica lampada"
+      },
+      "step": {
+        "user": {
+          "title": "Aggiungi lampada",
+          "data": {
+            "name": "Nome",
+            "address": "Indirizzo breve DALI",
+            "color_mode": "Tipo di lampada",
+            "min_kelvin": "Temperatura colore più calda",
+            "max_kelvin": "Temperatura colore più fredda",
+            "scan_interval": "Intervallo di lettura",
+            "switch_constraint": "Interruttore di alimentazione",
+            "forced_device_type": "Tipo di dispositivo DALI forzato"
+          },
+          "data_description": {
+            "address": "Da 0 a 63.",
+            "color_mode": "Cosa può fare la lampada. Per RGBWW gli ultimi due canali sono il bianco e l'ambra DALI.",
+            "min_kelvin": "Usata solo dalle lampade a bianco regolabile.",
+            "scan_interval": "Ogni quanto viene letta la lampada.",
+            "switch_constraint": "Entità che alimenta la lampada. Quando non è accesa, la lampada è non disponibile e non viene letta.",
+            "forced_device_type": "Cambia solo il tipo mostrato negli attributi."
+          }
+        },
+        "reconfigure": {
+          "title": "Modifica lampada",
+          "data": {
+            "name": "Nome",
+            "address": "Indirizzo breve DALI",
+            "color_mode": "Tipo di lampada",
+            "min_kelvin": "Temperatura colore più calda",
+            "max_kelvin": "Temperatura colore più fredda",
+            "scan_interval": "Intervallo di lettura",
+            "switch_constraint": "Interruttore di alimentazione",
+            "forced_device_type": "Tipo di dispositivo DALI forzato"
+          },
+          "data_description": {
+            "address": "Da 0 a 63.",
+            "color_mode": "Cosa può fare la lampada. Per RGBWW gli ultimi due canali sono il bianco e l'ambra DALI.",
+            "min_kelvin": "Usata solo dalle lampade a bianco regolabile.",
+            "scan_interval": "Ogni quanto viene letta la lampada.",
+            "switch_constraint": "Entità che alimenta la lampada. Quando non è accesa, la lampada è non disponibile e non viene letta.",
+            "forced_device_type": "Cambia solo il tipo mostrato negli attributi."
+          }
+        }
+      },
+      "error": {
+        "address_in_use": "Indirizzo già usato da un'altra lampada",
+        "invalid_kelvin_range": "Deve essere maggiore della temperatura più calda"
+      },
+      "abort": {
+        "reconfigure_successful": "Modifiche salvate"
+      }
+    }
+  },
+  "selector": {
+    "color_mode": {
+      "options": {
+        "onoff": "Acceso/spento",
+        "brightness": "Dimmerabile",
+        "color_temp": "Bianco regolabile (DT8 Tc)",
+        "rgb": "RGB (DT8)",
+        "rgbw": "RGBW (DT8)",
+        "rgbww": "RGBWW (DT8)"
+      }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Comando DALI non riuscito: {error}"
+    }
+  },
+  "issues": {
+    "yaml_imported": {
+      "title": "La configurazione YAML DALI è stata importata",
+      "description": "I gateway e le lampade sotto `{domain}` in `configuration.yaml` si gestiscono ora da Impostazioni > Dispositivi e servizi. Le modifiche allo YAML non hanno più effetto.\n\nControlla che ci siano tutte le lampade, poi rimuovi il blocco `{domain}` dallo YAML e riavvia Home Assistant."
+    }
+  }
+}

@@ -1,0 +1,194 @@
+"""Asyncio transport for the ASCII protocol of the RESI DALI gateways.
+
+The gateway handles one request at a time over a plain TCP socket: a request is
+``#COMMAND:ARGS<CR>`` and the reply is ``#NAME:FIELDS<CR>``, or
+``#<unit>,NAME:FIELDS<CR>`` when the gateway adds its unit id.
+
+This module does not depend on Home Assistant.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass
+import logging
+import re
+
+_LOGGER = logging.getLogger(__name__)
+
+_REPLY = re.compile(r"^#(?:\d+,)?([A-Z0-9]+)(?::(.*))?$")
+
+# After a failed connection, polling does not try again for this long.
+RECONNECT_BACKOFF = 5.0
+# Paced requests needed in a row before pacing becomes the default.
+PACED_THRESHOLD = 3
+
+
+class ResiError(Exception):
+    """Base error of the gateway."""
+
+
+class ResiConnectionError(ResiError):
+    """The gateway cannot be reached or does not reply."""
+
+
+class ResiCommandError(ResiError):
+    """The gateway rejected the request."""
+
+
+@dataclass(frozen=True, slots=True)
+class Reply:
+    """A decoded reply line."""
+
+    name: str
+    fields: tuple[str, ...] = ()
+
+
+def parse_reply(line: str) -> Reply | None:
+    """Decode a reply line; return None when it is not a reply."""
+    if not (match := _REPLY.match(line.strip())):
+        return None
+    name, fields = match.groups()
+    return Reply(name, tuple(f.strip() for f in fields.split(",")) if fields else ())
+
+
+class ResiClient:
+    """Serialised, self-reconnecting connection to one gateway."""
+
+    def __init__(self, host: str, port: int, timeout: float = 3.0) -> None:
+        """Initialise the client; no connection is opened here."""
+        self.host = host
+        self.port = port
+        self._timeout = timeout
+        self._reader: asyncio.StreamReader | None = None
+        self._writer: asyncio.StreamWriter | None = None
+        # Every exchange holds _bus. Polling also queues on _poll first, so at
+        # most one poll is ever ahead of a user command.
+        self._bus = asyncio.Lock()
+        self._poll = asyncio.Lock()
+        self._retry_at = 0.0
+        self._paced = False
+        self._paced_rescues = 0
+
+    async def connect(self) -> None:
+        """Open the connection if it is not open."""
+        async with self._bus:
+            await self._ensure_connected()
+
+    async def close(self) -> None:
+        """Close the connection."""
+        async with self._bus:
+            await self._disconnect()
+
+    async def request(self, command: str, expect: str, *, poll: bool = False) -> Reply:
+        """Send a command and return the reply called ``expect``."""
+        if not poll:
+            async with self._bus:
+                return await self._request(command, expect)
+        async with self._poll, self._bus:
+            if (
+                self._writer is None
+                and asyncio.get_running_loop().time() < self._retry_at
+            ):
+                raise ResiConnectionError(f"{self.host}:{self.port} is unreachable")
+            return await self._request(command, expect)
+
+    async def _request(self, command: str, expect: str) -> Reply:
+        error: Exception | None = None
+        for attempt in range(2):
+            await self._ensure_connected()
+            paced = self._paced or isinstance(error, TimeoutError)
+            try:
+                async with asyncio.timeout(self._timeout + (1.0 if paced else 0.0)):
+                    reply = await self._exchange(command, expect, paced)
+            except TimeoutError as err:
+                _LOGGER.debug("No reply to %s (attempt %s)", command, attempt + 1)
+                error = err
+            except (OSError, EOFError, asyncio.LimitOverrunError) as err:
+                _LOGGER.debug("Connection lost during %s: %r", command, err)
+                error = err
+                await self._disconnect()
+            except BaseException:
+                # Cancelled half way: a late reply would be taken for the
+                # answer to the next request, so start again from scratch.
+                await self._disconnect()
+                raise
+            else:
+                self._note_pacing(rescued=paced and not self._paced)
+                if reply.name == "ERR":
+                    raise ResiCommandError(f"The gateway rejected {command}")
+                return reply
+        await self._disconnect()
+        raise ResiConnectionError(
+            f"No reply from {self.host}:{self.port} to {command}"
+        ) from error
+
+    async def _exchange(self, command: str, expect: str, paced: bool) -> Reply:
+        assert self._reader is not None and self._writer is not None
+        if paced:
+            # Timing used by version 1: wake the gateway up, discard whatever
+            # is pending, then send the terminator separately.
+            self._writer.write(b"\r\r\r\r")
+            await self._drain_input(0.2)
+            self._writer.write(command.encode("ascii"))
+            await asyncio.sleep(0.2)
+            self._writer.write(b"\r")
+        else:
+            self._writer.write(command.encode("ascii") + b"\r")
+        await self._writer.drain()
+        while True:
+            line = (await self._reader.readuntil(b"\r")).decode("ascii", "replace")
+            reply = parse_reply(line)
+            if reply and reply.name in (expect, "ERR"):
+                _LOGGER.debug("%s -> %s", command, line.strip())
+                return reply
+            if line.strip():
+                _LOGGER.debug("Ignoring %r while waiting for %s", line, expect)
+
+    async def _drain_input(self, quiet: float) -> None:
+        """Discard input until the line has been quiet for a while."""
+        assert self._reader is not None
+        with suppress(TimeoutError):
+            while True:
+                async with asyncio.timeout(quiet):
+                    if not await self._reader.read(4096):
+                        raise EOFError("connection closed by the gateway")
+
+    def _note_pacing(self, *, rescued: bool) -> None:
+        """Switch to the slow timing for good if this gateway needs it."""
+        self._paced_rescues = self._paced_rescues + 1 if rescued else 0
+        if self._paced_rescues >= PACED_THRESHOLD and not self._paced:
+            self._paced = True
+            _LOGGER.warning(
+                "Gateway %s:%s only replies to slow requests; using the slower"
+                " timing from now on",
+                self.host,
+                self.port,
+            )
+
+    async def _ensure_connected(self) -> None:
+        if self._writer is not None:
+            assert self._reader is not None
+            if not self._reader.at_eof() and not self._writer.is_closing():
+                return
+            await self._disconnect()
+        try:
+            async with asyncio.timeout(self._timeout):
+                self._reader, self._writer = await asyncio.open_connection(
+                    self.host, self.port
+                )
+        except (OSError, TimeoutError) as err:
+            self._retry_at = asyncio.get_running_loop().time() + RECONNECT_BACKOFF
+            raise ResiConnectionError(
+                f"Cannot connect to {self.host}:{self.port}: {err or 'timeout'}"
+            ) from err
+        _LOGGER.debug("Connected to %s:%s", self.host, self.port)
+
+    async def _disconnect(self) -> None:
+        writer, self._reader, self._writer = self._writer, None, None
+        if writer is not None:
+            writer.close()
+            with suppress(OSError, TimeoutError):
+                async with asyncio.timeout(1):
+                    await writer.wait_closed()
