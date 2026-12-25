@@ -1,0 +1,12 @@
+{
+  "domain": "drp_dali_resi_master",
+  "name": "DALI RESI Master (DRP)",
+  "codeowners": ["@r-renato"],
+  "config_flow": true,
+  "documentation": "https://github.com/r-renato/drp-dali-resi-master",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/r-renato/drp-dali-resi-master/issues",
+  "requirements": [],
+  "version": "3.0.3"
+}
