@@ -93,9 +93,10 @@ class ResiGateway:
     async def get_kelvin(self, lamp: int, *, poll: bool = False) -> int | None:
         """Return the colour temperature of a DT8 Tc lamp."""
         reply = await self.client.request(f"#LAMP QUERY TC:{lamp}", "LQTC", poll=poll)
-        # The manual documents "lamp,power,mirek,kelvin", but its own example
-        # (firmware 4.0.0) has the hexadecimal mirek before kelvin. Mirek is at
-        # the same place in both.
+        # Seen so far, all with mirek as the third field:
+        #   lamp,power,mirek,kelvin          (documented)
+        #   lamp,power,mirek,0xMIREK,kelvin  (example of the manual, 4.0.0)
+        #   lamp,powermirek,0xMIREK,kelvin   (real gateway, 4.0.1: no comma)
         if len(reply.fields) < 3:
             return None
         mirek = _int(reply.fields[2])

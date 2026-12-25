@@ -68,6 +68,27 @@ class LampState:
     status: int | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class PendingCommand:
+    """A command that the lamp has not confirmed yet."""
+
+    send: Callable[[], Awaitable[LampState]]
+    expected: LampState
+    fields: tuple[str, ...]
+
+    def confirmed_by(self, state: LampState) -> bool:
+        """Return if the values that were sent are the ones read back."""
+        for field in self.fields:
+            sent, read = getattr(self.expected, field), getattr(state, field)
+            if field == "kelvin" and sent and read:
+                # The lamps store mirek, so kelvin comes back rounded.
+                if abs(1_000_000 / sent - 1_000_000 / read) > 1:
+                    return False
+            elif sent != read:
+                return False
+        return True
+
+
 @dataclass(slots=True)
 class LampInfo:
     """Properties that do not change, read once."""
@@ -130,6 +151,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         # Commands to a lamp are applied in the order they were given.
         self._command_lock = asyncio.Lock()
         self._starting_until: float | None = None
+        self._pending: PendingCommand | None = None
         self._cancel_verify: CALLBACK_TYPE | None = None
 
     @property
@@ -164,6 +186,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             self._async_schedule_verify(POWER_ON_DELAY)
         else:
             self._starting_until = None
+            self._pending = None
             self._async_cancel_verify()
 
     @callback
@@ -188,6 +211,8 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         commands = self._commands
         try:
             state = await self._async_read()
+            if state is not None:
+                state = await self._async_confirm(state, commands)
         except ResiError as err:
             self.error_count += 1
             self._async_schedule_verify(UNAVAILABLE_RETRY_DELAY)
@@ -204,6 +229,34 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             raise UpdateFailed(f"No answer from DALI address {self.address}")
         self._misses = 0
         return state
+
+    async def _async_confirm(self, state: LampState, commands: int) -> LampState:
+        """Repeat once the last command if the lamp did not apply all of it.
+
+        The gateway replies OK before the lamp has obeyed, and a colour command
+        is made of many DALI frames: a disturbance on the bus can lose one.
+        """
+        pending = self._pending
+        if pending is None:
+            return state
+        # A lamp that is fading has received the command; what it shows at the
+        # end may have been changed by somebody else in the meantime.
+        if (state.status or 0) & STATUS_FADE_RUNNING or pending.confirmed_by(state):
+            self._pending = None
+            return state
+        async with self._command_lock:
+            if commands != self._commands:
+                return state
+            self._pending = None
+            _LOGGER.debug(
+                "Address %s: read %s instead of %s, repeating the command",
+                self.address,
+                state,
+                pending.expected,
+            )
+            repeated = await pending.send()
+        self._async_schedule_verify()
+        return repeated
 
     async def _async_read(self) -> LampState | None:
         status = await self._async_query(Query.STATUS)
@@ -337,7 +390,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             await self.gateway.set_level(self.address, level)
             return replace(self._current, level=min(level, self.max_level))
 
-        await self._async_command(command)
+        await self._async_command(command, "level")
 
     async def async_set_kelvin(self, kelvin: int, level: int | None) -> None:
         """Set the colour temperature; without a level keep the current one."""
@@ -349,7 +402,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 self._current, level=min(target, self.max_level), kelvin=kelvin
             )
 
-        await self._async_command(command)
+        await self._async_command(command, "level", "kelvin")
 
     async def async_set_channels(
         self, channels: tuple[int, ...], level: int | None
@@ -365,7 +418,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 self._current, level=min(target, self.max_level), channels=channels
             )
 
-        await self._async_command(command)
+        await self._async_command(command, "level", "channels")
 
     @property
     def max_level(self) -> int:
@@ -377,14 +430,22 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
     def _current(self) -> LampState:
         return self.data or LampState()
 
-    async def _async_command(self, command: Callable[[], Awaitable[LampState]]) -> None:
-        """Run a command, publish the new state and schedule a check."""
+    async def _async_command(
+        self, command: Callable[[], Awaitable[LampState]], *confirm: str
+    ) -> None:
+        """Run a command, publish the new state and schedule a check.
+
+        ``confirm`` names the values that the check must find in the lamp.
+        """
         self._commands += 1
         try:
             async with self._command_lock:
                 await self._async_wait_started()
                 state = await command()
                 self._fade_checks = 0
+                self._pending = (
+                    PendingCommand(command, state, confirm) if confirm else None
+                )
                 self.async_set_updated_data(state)
         except ResiError as err:
             self.error_count += 1

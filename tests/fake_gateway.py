@@ -43,6 +43,8 @@ class FakeGateway:
         self.reject_next = 0
         self.no_answer_next = 0
         self.short_tc = False
+        self.glued_tc = False
+        self.lose_level = 0
         self.require_wakeup = False
         self.port = 0
         self._server: asyncio.Server | None = None
@@ -170,12 +172,17 @@ class FakeGateway:
         if not lamp.present:
             return "LQTC:ERR"
         kelvin = f"{1_000_000 / lamp.mirek:.3f}"
+        if self.glued_tc:
+            return f"LQTC:{addr},{lamp.level}{lamp.mirek},0x{lamp.mirek:04X},{kelvin}"
         if self.short_tc:
             return f"LQTC:{addr},{lamp.level},{lamp.mirek},{kelvin}"
         return f"LQTC:{addr},{lamp.level},{lamp.mirek},0x{lamp.mirek:04X},{kelvin}"
 
     def _lamp_rgbwaf(self, _addr: int, lamp: FakeLamp, values: list[int]) -> str:
-        self._set(lamp, values[0])
+        if self.lose_level:
+            self.lose_level -= 1
+        else:
+            self._set(lamp, values[0])
         for index, value in enumerate(values[1:]):
             if value != 255:
                 lamp.channels[index] = value

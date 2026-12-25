@@ -137,3 +137,12 @@ async def test_commands_overtake_polling(
     await dali.set_level(0, 50)
     assert gateway.requests.index("#LAMP ARC POWER:0=50") <= 2
     await asyncio.gather(*polls)
+
+
+async def test_colour_temperature_without_a_comma(
+    gateway: FakeGateway, dali: ResiGateway
+) -> None:
+    """Firmware 4.0.1 replies #LQTC:30,254178,0x00B2,5617.978."""
+    gateway.glued_tc = True
+    gateway.lamps[1].level, gateway.lamps[1].mirek = 254, 178
+    assert await dali.get_kelvin(1) == 5618

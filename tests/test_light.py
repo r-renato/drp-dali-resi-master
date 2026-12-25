@@ -331,3 +331,38 @@ async def test_lamp_that_does_not_turn_on_is_not_shown_as_on(
     await call(hass, "turn_on", "light.bri")
     assert hass.states.get("light.bri").state == "off"
     assert "did not turn on" in caplog.text
+
+
+async def test_partly_applied_command_is_repeated(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    """Seen on a real lamp: the colour was applied but the level was not."""
+    await setup_gateway()
+    gateway.lose_level = 1
+    await call(hass, "turn_on", "light.rgb", rgb_color=[200, 30, 30], brightness=220)
+    assert gateway.lamps[2].level == 100
+    await wait_for(lambda: gateway.lamps[2].level == 219)
+    await asyncio.sleep(0.2)
+    assert hass.states.get("light.rgb").attributes["brightness"] == 220
+    assert len([r for r in gateway.requests if r.startswith("#LAMP RGBWAF:")]) == 2
+
+
+async def test_command_is_repeated_only_once(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    await setup_gateway()
+    gateway.lose_level = 9
+    await call(hass, "turn_on", "light.rgb", rgb_color=[200, 30, 30], brightness=220)
+    await wait_for(lambda: hass.states.get("light.rgb").attributes["brightness"] == 100)
+    await asyncio.sleep(0.2)
+    assert len([r for r in gateway.requests if r.startswith("#LAMP RGBWAF:")]) == 2
+
+
+@pytest.mark.parametrize("kelvin", [2703, 4321, 6499])
+async def test_confirmed_command_is_not_repeated(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway, kelvin: int
+) -> None:
+    await setup_gateway()
+    await call(hass, "turn_on", "light.cct", color_temp_kelvin=kelvin)
+    await asyncio.sleep(0.2)
+    assert len([r for r in gateway.requests if "TC KELVIN" in r]) == 1
