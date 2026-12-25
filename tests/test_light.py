@@ -283,3 +283,51 @@ async def test_power_on_with_rejected_requests(
     hass.states.async_set("switch.power", "on")
     await wait_for(lambda: hass.states.get("light.con").state == "on")
     assert "Error fetching" not in caplog.text
+
+
+@pytest.mark.parametrize("data", [{}, {"brightness": 255}])
+async def test_command_waits_for_a_lamp_that_is_starting(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway, data: dict
+) -> None:
+    """An automation powers the lamp and turns it on straight away."""
+    hass.states.async_set("switch.power", "on")
+    await setup_gateway(
+        (lamp("Con", 0, "brightness", switch_constraint="switch.power"),)
+    )
+    hass.states.async_set("switch.power", "off")
+    await hass.async_block_till_done()
+    gateway.lamps[0].present = False
+    hass.states.async_set("switch.power", "on")
+    hass.loop.call_later(0.5, setattr, gateway.lamps[0], "present", True)
+    await call(hass, "turn_on", "light.con", **data)
+    assert gateway.lamps[0].level == 254
+    assert hass.states.get("light.con").state == "on"
+
+
+async def test_commands_keep_their_order_while_starting(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+) -> None:
+    hass.states.async_set("switch.power", "on")
+    await setup_gateway(
+        (lamp("Con", 0, "brightness", switch_constraint="switch.power"),)
+    )
+    hass.states.async_set("switch.power", "off")
+    await hass.async_block_till_done()
+    gateway.lamps[0].present = False
+    hass.states.async_set("switch.power", "on")
+    hass.loop.call_later(0.3, setattr, gateway.lamps[0], "present", True)
+    await asyncio.gather(
+        call(hass, "turn_on", "light.con"), call(hass, "turn_off", "light.con")
+    )
+    assert gateway.lamps[0].level == 0
+    assert hass.states.get("light.con").state == "off"
+
+
+async def test_lamp_that_does_not_turn_on_is_not_shown_as_on(
+    hass: HomeAssistant, setup_gateway, gateway: FakeGateway, caplog
+) -> None:
+    await setup_gateway()
+    gateway.lamps[0].present = False
+    await call(hass, "turn_on", "light.bri")
+    assert hass.states.get("light.bri").state == "off"
+    assert "did not turn on" in caplog.text

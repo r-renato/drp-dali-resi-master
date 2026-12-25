@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -39,6 +40,10 @@ MAX_MISSES = 3
 # Delay of the check that follows a command or the power-on of a lamp.
 VERIFY_DELAY = 2.0
 POWER_ON_DELAY = 1.0
+# A lamp that has just been powered ignores commands until its control gear has
+# started: hold them until it answers, but no longer than this.
+POWER_ON_TIMEOUT = 5.0
+POWER_ON_POLL = 0.1
 # A lamp that did not answer is read again soon, whatever its polling interval,
 # and a little less often once it is unavailable.
 MISS_RETRY_DELAY = 5.0
@@ -122,6 +127,9 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         # Bumped by every command, so that a poll that was already running
         # cannot overwrite the new state with what it read before.
         self._commands = 0
+        # Commands to a lamp are applied in the order they were given.
+        self._command_lock = asyncio.Lock()
+        self._starting_until: float | None = None
         self._cancel_verify: CALLBACK_TYPE | None = None
 
     @property
@@ -152,8 +160,10 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._misses = 0
         self.async_update_listeners()
         if is_on:
+            self._starting_until = self.hass.loop.time() + POWER_ON_TIMEOUT
             self._async_schedule_verify(POWER_ON_DELAY)
         else:
+            self._starting_until = None
             self._async_cancel_verify()
 
     @callback
@@ -199,6 +209,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         status = await self._async_query(Query.STATUS)
         if status is None:
             return None
+        self._starting_until = None
         await self._async_read_info()
         previous = self.data or LampState()
         level = await self._async_query(Query.ACTUAL_LEVEL)
@@ -264,6 +275,25 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
 
     # Commands
 
+    async def _async_wait_started(self) -> None:
+        """Wait for a lamp that has just been powered to answer."""
+        while (
+            self._starting_until is not None
+            and self.hass.loop.time() < self._starting_until
+        ):
+            if await self._async_read_back(Query.STATUS) is not None:
+                break
+            await asyncio.sleep(POWER_ON_POLL)
+        self._starting_until = None
+
+    async def _async_read_back(self, query: Query) -> int | None:
+        """Query the lamp ahead of polling; None without a valid answer."""
+        try:
+            return await self.gateway.query(self.address, query)
+        except ResiCommandError as err:
+            _LOGGER.debug("Address %s: %s", self.address, err)
+            return None
+
     async def async_turn_off(self) -> None:
         """Switch the lamp off and check that it obeyed."""
 
@@ -271,7 +301,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             level = None
             for _ in range(2):
                 await self.gateway.off(self.address)
-                level = await self.gateway.query(self.address, Query.ACTUAL_LEVEL)
+                level = await self._async_read_back(Query.ACTUAL_LEVEL)
                 if level in (0, MASK, None):
                     return replace(self._current, level=0)
             return replace(self._current, level=level)
@@ -279,14 +309,24 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         await self._async_command(command)
 
     async def async_turn_on_max(self) -> None:
-        """Switch the lamp on at its maximum level."""
+        """Switch the lamp on at its maximum level and check that it obeyed."""
 
         async def command() -> LampState:
-            await self.gateway.recall_max(self.address)
-            level = await self.gateway.query(self.address, Query.ACTUAL_LEVEL)
-            if level in (0, MASK, None):
-                level = self.max_level
-            return replace(self._current, level=level)
+            level = None
+            for _ in range(2):
+                await self.gateway.recall_max(self.address)
+                level = await self._async_read_back(Query.ACTUAL_LEVEL)
+                if level == MASK:  # Still lighting up
+                    level = self.max_level
+                if level:
+                    return replace(self._current, level=level)
+            _LOGGER.warning(
+                "%s (address %s) did not turn on: %s",
+                self.name,
+                self.address,
+                "no answer" if level is None else "its level is still 0",
+            )
+            return self._current if level is None else replace(self._current, level=0)
 
         await self._async_command(command)
 
@@ -341,7 +381,11 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         """Run a command, publish the new state and schedule a check."""
         self._commands += 1
         try:
-            state = await command()
+            async with self._command_lock:
+                await self._async_wait_started()
+                state = await command()
+                self._fade_checks = 0
+                self.async_set_updated_data(state)
         except ResiError as err:
             self.error_count += 1
             raise HomeAssistantError(
@@ -351,6 +395,4 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             ) from err
         finally:
             self._commands += 1
-        self._fade_checks = 0
-        self.async_set_updated_data(state)
         self._async_schedule_verify()
