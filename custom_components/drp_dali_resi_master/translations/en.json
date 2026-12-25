@@ -1,5 +1,6 @@
 {
   "config": {
+    "step": {},
     "abort": {
       "already_configured": "This gateway is already configured",
       "yaml_only": "This integration is only configured in YAML, under `{domain}`. Restart Home Assistant after each change."
