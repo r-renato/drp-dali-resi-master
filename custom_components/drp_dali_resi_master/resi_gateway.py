@@ -7,6 +7,7 @@ Levels and colour channels are raw DALI values: 0-254, where 255 is MASK
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import IntEnum
 
 from .resi_client import ResiClient
@@ -32,6 +33,7 @@ DEVICE_TYPES = {
     20: "Demand response",
     21: "Thermal lamp protection",
     23: "Non-replaceable light source",
+    255: "Multiple device types",
 }
 
 
@@ -44,9 +46,63 @@ class Query(IntEnum):
     PHYSICAL_MINIMUM = 0x9A
     ACTUAL_LEVEL = 0xA0
     MAX_LEVEL = 0xA1
+    GROUPS_0_7 = 0xC0
+    GROUPS_8_15 = 0xC1
 
 
+OFF = 0x00
 RECALL_MAX_LEVEL = 0x05
+# Commands that change the light: off, up, down, steps, limits, last level...
+_LAST_LIGHT_COMMAND = 0x0A
+_SCENES = range(0x10, 0x20)
+
+# Messages read from the ring buffer before leaving the gateway to the others.
+RING_BURST = 4
+
+
+@dataclass(frozen=True, slots=True)
+class Telegram:
+    """A message seen on the DALI bus."""
+
+    counter: int
+    received: bool  # False when it was sent by the gateway itself
+    bits: int
+    frame: int
+
+
+@dataclass(frozen=True, slots=True)
+class BusCommand:
+    """A command for a lamp, a DALI group or, with neither, all the lamps."""
+
+    lamp: int | None = None
+    group: int | None = None
+    # Level that the lamps will reach, None when it depends on each lamp.
+    level: int | None = None
+
+
+def decode_frame(bits: int, frame: int) -> BusCommand | None:
+    """Decode a command that changes the light; None for any other message."""
+    if bits != 16:
+        return None
+    address, value = frame >> 8 & 0xFF, frame & 0xFF
+    if address & 1:
+        if value == OFF:
+            level = 0
+        elif value == RECALL_MAX_LEVEL:
+            level = MAX_LEVEL
+        elif value <= _LAST_LIGHT_COMMAND or value in _SCENES:
+            level = None
+        else:
+            return None
+    else:
+        level = None if value == MASK else value
+    if address < 0x80:
+        return BusCommand(lamp=address >> 1, level=level)
+    if address < 0xA0:
+        return BusCommand(group=address >> 1 & 0x0F, level=level)
+    if address >= 0xFE:
+        return BusCommand(level=level)
+    return None
 
 
 class ResiGateway:
@@ -124,6 +180,26 @@ class ResiGateway:
         ):
             return None
         return channels  # type: ignore[return-value]
+
+    async def read_ring(self, last: int | None) -> list[Telegram]:
+        """Read some of the messages seen on the bus, oldest first.
+
+        It stops at the message with the counter ``last``, which is repeated when
+        there are no new ones.
+        """
+        replies = await self.client.poll_series(
+            "#CHECK TELEGRAM RING",
+            "CTR",
+            RING_BURST,
+            lambda reply: bool(reply.fields) and _int(reply.fields[0]) == last,
+        )
+        telegrams = []
+        for reply in replies:
+            values = [_int(value) for value in reply.fields[:4]]
+            if len(values) == 4 and None not in values:
+                counter, flag, bits, frame = values
+                telegrams.append(Telegram(counter, flag == 2, bits, frame))  # type: ignore[arg-type]
+        return telegrams
 
 
 def _int(value: str) -> int | None:

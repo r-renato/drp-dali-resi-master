@@ -1,0 +1,359 @@
+"""Zones, groups, relays and wall switches."""
+
+import asyncio
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+import pytest
+
+from custom_components.drp_dali_resi_master import bus_monitor, coordinator, power
+from custom_components.drp_dali_resi_master.light import from_dali
+from custom_components.drp_dali_resi_master.resi_gateway import BusCommand, decode_frame
+
+from .conftest import FakeRelay, lamp, wait_for
+from .fake_gateway import FakeGateway
+
+ZONE = {
+    "name": "Kitchen",
+    "unique_id": "zone",
+    "switch": "switch.relay",
+    "wall_switch_power": True,
+    "lamps": [
+        lamp("Bri", 0, "brightness"),
+        lamp("Cct", 1, "color_temp"),
+        lamp("Rgb", 2, "rgb"),
+        lamp("Relay", 4, "onoff"),
+    ],
+    "groups": [
+        {"name": "Kitchen tavolo", "unique_id": "table", "lamps": [0, 1]},
+        {"name": "Kitchen parete", "unique_id": "wall", "lamps": [4]},
+    ],
+}
+ZONE_LIGHT = "light.zone_kitchen"
+TABLE = "light.group_kitchen_tavolo"
+
+
+async def call(hass: HomeAssistant, service: str, entity: str, **data: object) -> None:
+    await hass.services.async_call(
+        "light", service, {"entity_id": entity, **data}, blocking=True
+    )
+
+
+@pytest.fixture
+async def kitchen(hass, gateway: FakeGateway, relay: FakeRelay, setup_gateway):
+    """Return a function that sets up the zone."""
+    relay.addresses = [0, 1, 2, 4]
+    gateway.lamps[0].groups = gateway.lamps[1].groups = 1 << 2
+    gateway.lamps[4].groups = 1 << 9
+
+    async def _kitchen(on: bool, **zone: object):
+        for address in relay.addresses:
+            gateway.lamps[address].level = 0
+        # DALI groups can only be read while the lamps have power.
+        hass.states.async_set("switch.relay", "on")
+        entry = await setup_gateway((), ({**ZONE, **zone},))
+        if not on:
+            relay.set(False)
+            await hass.async_block_till_done()
+        await asyncio.sleep(0.1)
+        gateway.requests.clear()
+        return entry
+
+    return _kitchen
+
+
+def levels(gateway: FakeGateway) -> list[int]:
+    return [gateway.lamps[address].level for address in (0, 1, 2, 4)]
+
+
+async def test_entities(hass: HomeAssistant, kitchen) -> None:
+    entry = await kitchen(True)
+    zone = hass.states.get(ZONE_LIGHT)
+    assert zone.name == "Zone Kitchen"
+    assert zone.attributes["group_entities"] == [
+        "light.bri",
+        "light.cct",
+        "light.rgb",
+        "light.relay",
+    ]
+    assert zone.attributes["supported_color_modes"] == ["brightness"]
+    assert zone.attributes["power_supply"] == "on"
+    wall = hass.states.get("light.group_kitchen_parete")
+    assert wall.attributes["supported_color_modes"] == ["onoff"]
+    assert hass.states.get("light.bri").attributes["lamp_dali_groups"] == [2]
+    assert hass.states.get("light.relay").attributes["lamp_dali_groups"] == [9]
+    sensor = hass.states.get("sensor.gateway_configuration_version")
+    assert sensor.state == "1.0.0"
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert [(d.name, d.model, d.sw_version) for d in devices] == [
+        ("Gateway", "RESI-DALI-ETH", "4.0.0")
+    ]
+    assert {e.device_id for e in er.async_get(hass).entities.values()} == {
+        devices[0].id
+    }
+
+
+async def test_group_commands(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    await kitchen(True)
+    await call(hass, "turn_on", ZONE_LIGHT, brightness=128)
+    # The lamp that is not dimmable is never set to a level in between.
+    assert levels(gateway) == [127, 127, 127, 254]
+    zone = hass.states.get(ZONE_LIGHT)
+    assert (zone.state, zone.attributes["brightness"]) == ("on", 128)
+    # All the lamps get their command before the first check.
+    assert all("ANSWER" not in request for request in gateway.requests[:4])
+    # Only single lamps are addressed: DALI groups belong to the wall switches.
+    assert all(request.startswith("#LAMP ") for request in gateway.requests)
+
+    await call(hass, "turn_on", "light.bri", brightness=from_dali(27))
+    assert levels(gateway) == [27, 127, 127, 254]
+    assert hass.states.get(TABLE).attributes["brightness"] == from_dali(77)
+    await call(hass, "turn_off", TABLE)
+    assert levels(gateway) == [0, 0, 127, 254]
+    assert hass.states.get(TABLE).state == "off"
+    assert hass.states.get(ZONE_LIGHT).state == "on"
+    await call(hass, "turn_off", ZONE_LIGHT)
+    assert levels(gateway) == [0, 0, 0, 0]
+    assert hass.states.get(ZONE_LIGHT).state == "off"
+    assert hass.states.get("switch.relay").state == "on"
+
+
+async def test_group_without_power(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay
+) -> None:
+    await kitchen(False)
+    for entity in (ZONE_LIGHT, TABLE, "light.bri"):
+        state = hass.states.get(entity)
+        assert (state.state, state.attributes["power_supply"]) == ("off", "off")
+    await call(hass, "turn_off", ZONE_LIGHT)
+    assert not gateway.requests
+    await call(hass, "turn_on", TABLE, brightness=128)
+    assert levels(gateway)[:2] == [127, 127]
+    # The others lit up with the power and are switched off again.
+    await wait_for(lambda: levels(gateway) == [127, 127, 0, 0])
+    await asyncio.sleep(0.3)
+    assert levels(gateway) == [127, 127, 0, 0]
+    assert relay.calls == 1
+    assert hass.states.get("light.rgb").state == "off"
+    assert hass.states.get(TABLE).attributes["brightness"] == 128
+    assert hass.states.get(TABLE).attributes["power_supply"] == "on"
+
+
+async def test_single_lamp_without_power(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    await kitchen(False)
+    await call(hass, "turn_on", "light.rgb", rgb_color=[255, 0, 0], brightness=100)
+    await wait_for(lambda: levels(gateway) == [0, 0, 100, 0])
+    await asyncio.sleep(0.2)
+    assert levels(gateway) == [0, 0, 100, 0]
+    assert gateway.lamps[2].channels[:3] == [254, 0, 0]
+
+
+async def test_two_lamps_together_without_power(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay
+) -> None:
+    await kitchen(False)
+    await asyncio.gather(
+        call(hass, "turn_on", "light.bri", brightness=50),
+        call(hass, "turn_on", "light.relay"),
+    )
+    await asyncio.sleep(0.3)
+    assert levels(gateway) == [50, 0, 0, 254]
+    assert relay.calls == 1
+
+
+async def test_relay_switched_on_by_others(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay, monkeypatch
+) -> None:
+    """The lamps that light up by themselves are left alone."""
+    await kitchen(False)
+    monkeypatch.setattr(coordinator, "MISS_RETRY_DELAY", 0.05)
+    monkeypatch.setattr(coordinator, "UNAVAILABLE_RETRY_DELAY", 0.05)
+    gateway.lamps[1].power_on_level = 50
+    relay.set(True)
+    await wait_for(lambda: hass.states.get("light.cct").state == "on")
+    await asyncio.sleep(0.3)
+    assert levels(gateway) == [254, 50, 254, 254]
+
+
+async def test_lamp_that_never_answers(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay, monkeypatch
+) -> None:
+    monkeypatch.setattr(coordinator, "POWER_ON_TIMEOUT", 0.6)
+    monkeypatch.setattr(coordinator, "MISS_RETRY_DELAY", 0.05)
+    await kitchen(False)
+    relay.dead = [0]
+    await call(hass, "turn_on", TABLE, brightness=128)
+    assert gateway.lamps[1].level == 127
+    await wait_for(lambda: hass.states.get("light.bri").state == "unavailable")
+    table = hass.states.get(TABLE)
+    assert (table.state, table.attributes["brightness"]) == ("on", 128)
+    # Commands to the group do not bring it back by mistake.
+    await call(hass, "turn_off", TABLE)
+    assert hass.states.get(TABLE).state == "off"
+    assert hass.states.get("light.bri").state == "unavailable"
+
+
+async def test_dead_lamp_does_not_delay_the_others(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay, monkeypatch
+) -> None:
+    monkeypatch.setattr(coordinator, "LATE_LAMP_TIMEOUT", 0.2)
+    await kitchen(False)
+    relay.dead = [0]
+    async with asyncio.timeout(1.5):
+        await call(hass, "turn_on", ZONE_LIGHT, brightness=128)
+    zone = hass.states.get(ZONE_LIGHT)
+    assert (zone.state, zone.attributes["brightness"]) == ("on", 128)
+    assert levels(gateway) == [0, 127, 127, 254]
+
+
+async def test_poll_that_answers_first_after_power_on(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    """The command is waiting for the lamp when polling finds it."""
+    entry = await kitchen(False)
+    monkeypatch.setattr(coordinator, "POWER_ON_POLL", 0.5)
+    monkeypatch.setattr(coordinator, "POWER_ON_DELAY", 0.25)
+    monkeypatch.setattr(coordinator, "VERIFY_DELAY", 60)
+    monkeypatch.setattr(
+        coordinator.LampCoordinator._async_schedule_verify, "__defaults__", (60,)
+    )
+    await call(hass, "turn_on", TABLE, brightness=128)
+    assert hass.states.get(TABLE).attributes["brightness"] == 128
+    await wait_for(lambda: hass.states.get("light.rgb").state == "off")
+    for lamp_coordinator in entry.runtime_data.lamps:
+        lamp_coordinator._async_cancel_verify()
+
+
+async def test_broken_relay(
+    hass: HomeAssistant, kitchen, relay: FakeRelay, monkeypatch
+) -> None:
+    monkeypatch.setattr(power, "RELAY_TIMEOUT", 0.1)
+    await kitchen(False)
+    relay.broken = True
+    with pytest.raises(HomeAssistantError, match="switch.relay"):
+        await call(hass, "turn_on", ZONE_LIGHT)
+    hass.states.async_set("switch.relay", "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.get(ZONE_LIGHT).state == "unavailable"
+    assert hass.states.get("light.bri").state == "unavailable"
+
+
+# Frames seen on the real bus, and a few that must be ignored.
+@pytest.mark.parametrize(
+    ("bits", "frame", "command"),
+    [
+        (16, 0x84FE, BusCommand(group=2, level=254)),
+        (16, 0x8600, BusCommand(group=3, level=0)),
+        (16, 0x8702, BusCommand(group=3)),
+        (16, 0x8508, BusCommand(group=2)),
+        (16, 0x0B00, BusCommand(lamp=5, level=0)),
+        (16, 0x0B05, BusCommand(lamp=5, level=254)),
+        (16, 0xFF00, BusCommand(level=0)),
+        (16, 0x84FF, BusCommand(group=2)),
+        (16, 0x8513, BusCommand(group=2)),
+        (16, 0x0B90, None),
+        (16, 0x8520, None),
+        (16, 0xA500, None),
+        (8, 0x00FE, None),
+        (24, 0x88840E, None),
+    ],
+)
+def test_decode_frame(bits: int, frame: int, command: BusCommand | None) -> None:
+    assert decode_frame(bits, frame) == command
+
+
+async def test_wall_switch(hass: HomeAssistant, kitchen, gateway: FakeGateway) -> None:
+    await kitchen(True)
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: hass.states.get(TABLE).state == "on")
+    assert hass.states.get("light.bri").state == "on"
+    assert hass.states.get("light.rgb").state == "off"
+    for _ in range(3):
+        gateway.wall_switch(2, 2, command=True)
+    await wait_for(
+        lambda: hass.states.get("light.bri").attributes["brightness"] == from_dali(224)
+    )
+    gateway.wall_switch(2, 0)
+    await wait_for(lambda: hass.states.get(TABLE).state == "off")
+    gateway.wall_switch(9, 254)
+    await wait_for(lambda: hass.states.get("light.relay").state == "on")
+
+
+@pytest.mark.parametrize(("value", "level"), [(254, 254), (0, 254), (100, 100)])
+async def test_wall_switch_without_power(
+    hass: HomeAssistant,
+    kitchen,
+    gateway: FakeGateway,
+    relay: FakeRelay,
+    value: int,
+    level: int,
+) -> None:
+    """Any touch means light, for the lamps of that switch only."""
+    await kitchen(False)
+    gateway.wall_switch(2, value)
+    await wait_for(lambda: levels(gateway) == [level, level, 0, 0])
+    await asyncio.sleep(0.3)
+    assert levels(gateway) == [level, level, 0, 0]
+    assert relay.calls == 1
+    assert hass.states.get(TABLE).state == "on"
+
+
+async def test_long_press_without_power(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay
+) -> None:
+    await kitchen(False)
+    for _ in range(5):
+        gateway.wall_switch(2, 2, command=True)
+    await wait_for(lambda: levels(gateway) == [254, 254, 0, 0])
+    assert relay.calls == 1
+
+
+async def test_wall_switch_that_must_not_power(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay
+) -> None:
+    await kitchen(False, wall_switch_power=False)
+    gateway.wall_switch(2, 254)
+    await asyncio.sleep(0.3)
+    assert relay.calls == 0
+
+
+async def test_old_messages_do_not_power(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay, monkeypatch
+) -> None:
+    """What was touched while Home Assistant was away is history."""
+    entry = await kitchen(False)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    for _ in range(10):
+        gateway.wall_switch(2, 254)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await asyncio.sleep(0.3)
+    assert relay.calls == 0
+    port = gateway.port
+    monkeypatch.setattr(bus_monitor, "STALE_AFTER", 0.2)
+    await gateway.stop()
+    await asyncio.sleep(0.3)
+    gateway.wall_switch(2, 254)
+    await gateway.start(port)
+    await asyncio.sleep(0.5)
+    assert relay.calls == 0
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: relay.calls == 1)
+
+
+async def test_dali_groups_are_remembered(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay, hass_storage
+) -> None:
+    entry = await kitchen(False)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await asyncio.sleep(0.2)
+    # The relay is off: the groups come from the last reading.
+    assert hass.states.get("light.bri").attributes["lamp_dali_groups"] == [2]
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: relay.calls == 1)

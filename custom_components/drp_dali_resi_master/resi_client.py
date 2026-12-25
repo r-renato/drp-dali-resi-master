@@ -108,14 +108,33 @@ class ResiClient:
             await asyncio.sleep(delay)
         return await send()
 
+    async def poll_series(
+        self, command: str, expect: str, limit: int, done: Callable[[Reply], bool]
+    ) -> list[Reply]:
+        """Send a command up to ``limit`` times in a row, until ``done``."""
+        replies: list[Reply] = []
+        async with self._bus:
+            self._check_backoff()
+            for _ in range(limit):
+                try:
+                    reply = await self._request(command, expect)
+                except ResiCommandError:
+                    if not replies:
+                        raise
+                    break
+                replies.append(reply)
+                if done(reply):
+                    break
+        return replies
+
     async def _poll_request(self, command: str, expect: str) -> Reply:
         async with self._poll, self._bus:
-            if (
-                self._writer is None
-                and asyncio.get_running_loop().time() < self._retry_at
-            ):
-                raise ResiConnectionError(f"{self.host}:{self.port} is unreachable")
+            self._check_backoff()
             return await self._request(command, expect)
+
+    def _check_backoff(self) -> None:
+        if self._writer is None and asyncio.get_running_loop().time() < self._retry_at:
+            raise ResiConnectionError(f"{self.host}:{self.port} is unreachable")
 
     async def _request(self, command: str, expect: str) -> Reply:
         error: Exception | None = None
