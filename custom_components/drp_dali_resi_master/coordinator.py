@@ -46,7 +46,7 @@ BUS_COMMAND_DELAY = 0.6
 BUS_LEVEL_DELAY = 0.3
 # A wall switch does not change the colour. Reading it keeps the bus busy for more
 # than half a second, and another touch in the meantime can be lost: for this long
-# after a touch only the level is read.
+# after the last touch only the level is read.
 BUS_COLOR_PAUSE = 5.0
 # A lamp that has just been powered ignores commands until its control gear has
 # started: hold them until it answers, but no longer than this.
@@ -296,6 +296,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._commands += 1
         self._pending = None
         self._fade_checks = 0
+        self._color_paused_until = self.hass.loop.time() + BUS_COLOR_PAUSE
         if level is not None and self.data is not None:
             lowest = self.info.physical_min_level or 0
             level = min(max(level, lowest), self.max_level) if level else 0
@@ -305,7 +306,6 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 self._pending = PendingCommand(
                     lambda: self._async_repeat_level(level), state, ("level",)
                 )
-            self._color_paused_until = self.hass.loop.time() + BUS_COLOR_PAUSE
             self.async_set_updated_data(state)
             self._async_schedule_verify(BUS_LEVEL_DELAY)
         else:
@@ -419,6 +419,10 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         if (state.status or 0) & STATUS_FADE_RUNNING or pending.confirmed_by(state):
             self._pending = None
             return state
+        # The lamp may be right: a wall switch may have been touched again just
+        # before it was read. Do not undo that with the previous command.
+        if not await self.config_entry.runtime_data.bus.async_catch_up():
+            return state
         async with self._command_lock:
             if commands != self._commands:
                 return state
@@ -448,9 +452,15 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         level = self._settle_level(status, level, previous.level)
 
         kelvin, channels = previous.kelvin, previous.channels
-        color_known = kelvin is not None or channels is not None
-        paused = self.hass.loop.time() < self._color_paused_until
-        if level != 0 and not (paused and color_known):
+        pause = self._color_paused_until - self.hass.loop.time()
+        if level != 0 and pause > 0:
+            has_color = self.color_mode == "color_temp" or (
+                self.color_mode in CHANNEL_COUNT
+            )
+            unknown = kelvin is None and channels is None
+            if has_color and unknown and self._cancel_verify is None:
+                self._async_schedule_verify(pause)
+        elif level != 0:
             try:
                 if self.color_mode == "color_temp":
                     kelvin = (

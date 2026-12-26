@@ -497,23 +497,56 @@ async def test_colour_is_not_read_after_a_touch(
     hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
 ) -> None:
     """It would keep the bus busy while the switch may be touched again."""
+    monkeypatch.setattr(coordinator, "BUS_COLOR_PAUSE", 0.6)
     entry = await kitchen(True)
     lamp_1 = next(c for c in entry.runtime_data.lamps if c.address == 1)
-    gateway.wall_switch(2, 254)
-    await wait_for(lambda: hass.states.get("light.cct").state == "on")
-    # The colour is not known yet: it is read.
-    await wait_for(lambda: "#LAMP QUERY TC:1" in gateway.requests)
-    await wait_for(lambda: lamp_1.data.kelvin is not None)
-    gateway.wall_switch(2, 0)
-    await wait_for(lambda: hass.states.get("light.cct").state == "off")
-    await asyncio.sleep(0.2)
+    for value in (254, 0, 254):
+        gateway.wall_switch(2, value)
+        await wait_for(lambda v=value: lamp_1.data.level == v)
+        await wait_for(lambda: "#LAMP COMMAND ANSWER:1=0xA0" in gateway.requests)
+        await asyncio.sleep(0.1)
+        assert "#LAMP QUERY TC:1" not in gateway.requests
+        gateway.requests.clear()
+    # The colour is not known yet: it is read when the switch is left alone.
+    assert lamp_1.data.kelvin is None
+    await wait_for(lambda: lamp_1.data.kelvin == 4000)
     gateway.requests.clear()
+    gateway.wall_switch(2, 0)
     gateway.wall_switch(2, 254)
-    await wait_for(lambda: hass.states.get("light.cct").state == "on")
     await wait_for(lambda: "#LAMP COMMAND ANSWER:1=0xA0" in gateway.requests)
-    await asyncio.sleep(0.2)
+    await asyncio.sleep(0.8)
     assert "#LAMP QUERY TC:1" not in gateway.requests
     assert hass.states.get("light.cct").attributes["color_temp_kelvin"] == 4000
-    monkeypatch.setattr(lamp_1, "_color_paused_until", 0.0)
-    await lamp_1.async_refresh()
-    assert "#LAMP QUERY TC:1" in gateway.requests
+
+
+async def test_newer_touch_is_not_undone(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    """The lamp followed a touch that is still in the buffer of the gateway."""
+    await kitchen(True)
+    await asyncio.sleep(0.2)
+    monkeypatch.setattr(bus_monitor, "INTERVAL", 0.4)
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: hass.states.get("light.bri").state == "on")
+    await wait_for(lambda: "#LAMP COMMAND ANSWER:0=0xA0" in gateway.requests)
+    await asyncio.sleep(0.5)
+    gateway.requests.clear()
+    gateway.wall_switch(2, 0)
+    await wait_for(lambda: hass.states.get("light.bri").state == "off")
+    # Touched again before the check, which finds the light on.
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: "#LAMP COMMAND ANSWER:0=0xA0" in gateway.requests)
+    await wait_for(lambda: hass.states.get("light.bri").state == "on", 0.3)
+    await asyncio.sleep(0.5)
+    assert not any("OFF" in r or "ARC POWER" in r for r in gateway.requests)
+    assert (gateway.lamps[0].level, gateway.lamps[1].level) == (254, 254)
+
+
+async def test_no_repetition_if_the_bus_cannot_be_read(
+    hass: HomeAssistant, kitchen, monkeypatch
+) -> None:
+    entry = await kitchen(True)
+    bus = bus_monitor.BusMonitor(hass, entry, entry.runtime_data.gateway, [])
+    monkeypatch.setattr(bus_monitor, "CATCH_UP_TIMEOUT", 0.05)
+    assert await bus.async_catch_up() is False
+    assert await entry.runtime_data.bus.async_catch_up() is True

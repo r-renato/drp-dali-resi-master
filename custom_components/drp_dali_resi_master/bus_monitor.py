@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 import logging
 
 from homeassistant.const import CONF_NAME, STATE_OFF, STATE_ON
@@ -29,6 +30,8 @@ ERROR_DELAY = 5.0
 STALE_AFTER = 5.0
 # A switch can repeat its message while it is touched: it is still one touch.
 REPEAT_TIME = 1.0
+# How long to wait for the messages that are still in the buffer.
+CATCH_UP_TIMEOUT = 2.0
 
 
 class BusMonitor:
@@ -48,6 +51,20 @@ class BusMonitor:
         self._lamps = list(lamps)
         self._listeners: list[Callable[[BusCommand], None]] = []
         self._touch: tuple[BusCommand, float] | None = None
+        self._wake = asyncio.Event()
+        self._waiting: list[asyncio.Future[None]] = []
+
+    async def async_catch_up(self) -> bool:
+        """Handle the messages already seen on the bus; return if it was done."""
+        done = self.hass.loop.create_future()
+        self._waiting.append(done)
+        self._wake.set()
+        try:
+            async with asyncio.timeout(CATCH_UP_TIMEOUT):
+                await done
+        except TimeoutError:
+            return False
+        return True
 
     @callback
     def async_listen(self, listener: Callable[[BusCommand], None]) -> CALLBACK_TYPE:
@@ -70,7 +87,12 @@ class BusMonitor:
         last: int | None = None
         live = False
         read_at = now()
+        # Who waits is served by the reads that start afterwards.
+        served: list[asyncio.Future[None]] = []
         while True:
+            served += self._waiting
+            self._waiting.clear()
+            self._wake.clear()
             try:
                 telegrams = await self._gateway.read_ring(last)
             except ResiError as err:
@@ -92,7 +114,13 @@ class BusMonitor:
                     self._async_handle(command, live)
             if empty:
                 live = True
-                await asyncio.sleep(INTERVAL)
+                for done in served:
+                    if not done.done():
+                        done.set_result(None)
+                served.clear()
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(INTERVAL):
+                        await self._wake.wait()
 
     @callback
     def _async_handle(self, command: BusCommand, live: bool) -> None:
