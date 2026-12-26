@@ -315,13 +315,19 @@ async def test_newer_command_replaces_the_older(
 ) -> None:
     """Quick touches must not make the lamps repeat what is no longer wanted."""
     await kitchen(True)
-    gateway.delay = 0.03
+    gateway.delay = 0.05
     gateway.lamps[0].present = False  # Slow to answer: it would be repeated
-    tasks = []
-    for service in ("turn_on", "turn_off", "turn_on", "turn_off"):
-        tasks.append(asyncio.create_task(call(hass, service, ZONE_LIGHT)))
-        await asyncio.sleep(0.02)
-    await asyncio.gather(*tasks)
+    gateway.requests.clear()
+    first = asyncio.create_task(call(hass, "turn_on", ZONE_LIGHT))
+    await wait_for(lambda: "#LAMP COMMAND:0=0x05" in gateway.requests)
+    # All of these arrive while the first command is still running.
+    await asyncio.gather(
+        first,
+        *(
+            call(hass, service, ZONE_LIGHT)
+            for service in ("turn_off", "turn_on", "turn_off")
+        ),
+    )
     gateway.delay = 0
     sent = [
         request
