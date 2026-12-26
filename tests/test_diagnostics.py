@@ -225,18 +225,39 @@ async def test_lamp_without_power_is_not_a_problem(
 
 @pytest.mark.parametrize("fault", ["failure", "gear_failure"])
 async def test_reported_failure(
-    hass: HomeAssistant, gateway: FakeGateway, setup_gateway, fault: str
+    hass: HomeAssistant, gateway: FakeGateway, setup_gateway, monkeypatch, fault: str
 ) -> None:
+    gateway.lamps[0].level = 254
     entry = await setup_gateway()
     setattr(gateway.lamps[0], fault, True)
+    # Not at once: some lamps report it for a moment while they switch on.
+    await refresh(entry)
     await refresh(entry)
     assert state(hass, PROBLEM) == "off"
+    monkeypatch.setattr(coordinator, "FAILURE_TIME", 0)
     await refresh(entry)
     reason = {"failure": "lamp_failure"}.get(fault, fault)
     assert hass.states.get(PROBLEM).attributes["reasons"] == [reason]
+    # Off, it cannot be checked.
     setattr(gateway.lamps[0], fault, False)
+    gateway.lamps[0].level = 0
+    await refresh(entry)
+    assert hass.states.get(PROBLEM).attributes["reasons"] == [reason]
+    gateway.lamps[0].level = 254
     await refresh(entry)
     assert state(hass, PROBLEM) == "off"
+
+
+async def test_failures_reported_by_a_lamp_that_is_off(
+    hass: HomeAssistant, gateway: FakeGateway, setup_gateway, monkeypatch
+) -> None:
+    """Seen on real lamps: both bits are set whenever they are off."""
+    monkeypatch.setattr(coordinator, "FAILURE_TIME", 0)
+    gateway.lamps[0].failure = gateway.lamps[0].gear_failure = True
+    entry = await setup_gateway()
+    for _ in range(3):
+        await refresh(entry)
+    assert (state(hass, PROBLEM), state(hass, SUMMARY)) == ("off", "0")
 
 
 async def test_bus_problem(

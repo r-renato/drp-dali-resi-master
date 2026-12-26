@@ -64,6 +64,8 @@ MAX_FADE_CHECKS = 10
 # How long a lamp with power must be silent to be reported as a problem. It is
 # longer than the time needed to find out that the whole bus is out of order.
 NO_ANSWER_TIME = 180.0
+# How long a lit lamp must report a failure: some do it while they switch on.
+FAILURE_TIME = 30.0
 
 STATUS_GEAR_FAILURE = 1 << 0
 STATUS_LAMP_FAILURE = 1 << 1
@@ -200,7 +202,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         # What is wrong with the lamp, None until it is known. Without power it
         # cannot be checked and stays as it was.
         self.problems: tuple[str, ...] | None = None
-        self._reported: frozenset[str] = frozenset()
+        self._reported: dict[str, float] = {}
         self._silent_since: float | None = None
         self._misses = 0
         self._fade_checks = 0
@@ -379,8 +381,8 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         if self.power != STATE_ON:
             return
         problems = self.problems
+        now = self.hass.loop.time()
         if state is None:
-            now = self.hass.loop.time()
             if self._silent_since is None or (
                 not self.config_entry.runtime_data.health.reliable
             ):
@@ -389,18 +391,30 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 problems = (PROBLEM_NO_ANSWER,)
         else:
             self._silent_since = None
-            status = state.status or 0
-            reported = frozenset(
-                problem
-                for problem, bit in (
-                    (PROBLEM_GEAR_FAILURE, STATUS_GEAR_FAILURE),
-                    (PROBLEM_LAMP_FAILURE, STATUS_LAMP_FAILURE),
+            if state.level:
+                status = state.status or 0
+                self._reported = {
+                    problem: self._reported.get(problem, now)
+                    for problem, bit in (
+                        (PROBLEM_GEAR_FAILURE, STATUS_GEAR_FAILURE),
+                        (PROBLEM_LAMP_FAILURE, STATUS_LAMP_FAILURE),
+                    )
+                    if status & bit
+                }
+                problems = tuple(
+                    problem
+                    for problem, since in self._reported.items()
+                    if now - since >= FAILURE_TIME or problem in (self.problems or ())
                 )
-                if status & bit
-            )
-            # Believed when it is there twice in a row.
-            problems = tuple(sorted(reported & self._reported))
-            self._reported = reported
+            else:
+                # Some lamps report both failures whenever they are off: only a
+                # lit lamp can tell, until then what it said last holds.
+                self._reported = {}
+                problems = tuple(
+                    problem
+                    for problem in self.problems or ()
+                    if problem != PROBLEM_NO_ANSWER
+                )
         if problems != self.problems:
             self.problems = problems
             self.async_update_listeners()

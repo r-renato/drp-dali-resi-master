@@ -173,10 +173,12 @@ triggers:
 | `sensor.dali_lamps_with_problems` | quante lampade hanno un problema; quali in `lamps` |
 
 Motivi: `no_answer` (alimentata ma muta da almeno 3 minuti), `lamp_failure` e
-`gear_failure` (segnalati dall'alimentatore in due letture di fila).
+`gear_failure` (segnalati dall'alimentatore per almeno 30 secondi a lampada accesa).
 
 - A relè spento una lampada non si può controllare: resta l'ultimo esito, o sconosciuto se
   non c'è ancora.
+- A lampada spenta i guasti segnalati dall'alimentatore non contano: alcuni li segnalano
+  sempre da spenti. Vale l'ultimo esito a lampada accesa.
 - Se il problema è del bus o del gateway, le lampade non vengono incolpate.
 - Il bus viene controllato ogni minuto e segnalato alla seconda lettura di fila.
 
