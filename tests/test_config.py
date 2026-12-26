@@ -29,6 +29,8 @@ from custom_components.drp_dali_resi_master.const import DOMAIN, LEGACY_DOMAIN
 from .conftest import wait_read
 from .fake_gateway import FakeGateway
 
+SWITCH = {"name": "Pulsante", "unique_id": "pulsante", "dali_group": 2}
+
 
 def lamp(name: str, address: int, mode: str = "brightness", **extra: object) -> dict:
     return {
@@ -174,15 +176,16 @@ async def test_upgrade_from_version_3_0(
     assert entry is old
     assert (entry.version, entry.title) == (2, "DALI RESI Master")
     assert not entry.subentries
-    assert {e.entity_id: e.unique_id for e in entities.entities.values()} == {
+    assert {
+        e.entity_id: e.unique_id
+        for e in entities.entities.values()
+        if e.domain == "light"
+    } == {
         "light.mia_id_0": "id_0",
         "light.mia_id_1": "id_1",
         "light.emergenza": "id_3",
         "light.zone_sala": "zona_sala",
         "light.group_relax": "relax",
-        "sensor.dali_resi_master_configuration_version": (
-            f"{entry.entry_id}_configuration_version"
-        ),
     }
     assert entities.async_get("light.mia_id_0").area_id == area.id
     assert hass.states.get("light.mia_id_0").name == "La mia"
@@ -266,7 +269,11 @@ async def test_old_yaml_keeps_entities(
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert not hass.config_entries.async_entries(LEGACY_DOMAIN)
     assert {e.platform for e in registry.entities.values()} == {DOMAIN}
-    assert {e.entity_id: e.unique_id for e in registry.entities.values()} == {
+    assert {
+        e.entity_id: e.unique_id
+        for e in registry.entities.values()
+        if e.domain == "light"
+    } == {
         "light.rinominata": "luce_sala_0",
         "light.bagno": "mio_id",
         "light.colore": "colore_2",
@@ -297,6 +304,18 @@ def _wrong(change) -> dict:
         (lambda c, z: z["groups"][0].update(lamps=[0, 3]), "not in zone Sala"),
         (lambda c, z: z["lamps"][1].update(address=0), "address 0 is used twice"),
         (lambda c, z: z.update(unique_id="id_3"), "id_3 is used twice"),
+        (
+            lambda c, z: c.update(wall_switches=[SWITCH, {**SWITCH, "unique_id": "b"}]),
+            "DALI group 2 is used twice",
+        ),
+        (
+            lambda c, z: c.update(wall_switches=[{**SWITCH, "unique_id": "relax"}]),
+            "relax is used twice",
+        ),
+        (
+            lambda c, z: c.update(wall_switches=[{**SWITCH, "dali_group": 16}]),
+            "at most 15",
+        ),
         (lambda c, z: z.pop("switch"), "needs a switch"),
         (lambda c, z: z["lamps"][0].update(color_mode="boh"), "color_mode"),
         (lambda c, z: z["lamps"][0].update(slave=0), "slave"),

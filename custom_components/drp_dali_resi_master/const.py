@@ -10,6 +10,7 @@ LEGACY_DOMAIN: Final = "drp_light_dali_master"
 
 CONF_ADDRESS: Final = "address"
 CONF_COLOR_MODE: Final = "color_mode"
+CONF_DALI_GROUP: Final = "dali_group"
 CONF_GROUPS: Final = "groups"
 CONF_LAMPS: Final = "lamps"
 CONF_MAX_KELVIN: Final = "max_kelvin"
@@ -18,6 +19,7 @@ CONF_SWITCH: Final = "switch"
 CONF_SWITCH_CONSTRAINT: Final = "switch_constraint"
 CONF_VERSION: Final = "version"
 CONF_WALL_SWITCH_POWER: Final = "wall_switch_power"
+CONF_WALL_SWITCHES: Final = "wall_switches"
 CONF_ZONES: Final = "zones"
 
 DEFAULT_NAME: Final = "DALI RESI Master"
@@ -29,6 +31,7 @@ DEFAULT_MIN_KELVIN: Final = 1000
 DEFAULT_MAX_KELVIN: Final = 10000
 
 MAX_ADDRESS: Final = 63
+MAX_DALI_GROUP: Final = 15
 
 SUPPORTED_COLOR_MODES: Final = (
     "onoff",

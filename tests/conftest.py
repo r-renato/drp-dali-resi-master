@@ -99,7 +99,9 @@ def setup_gateway(
     """Return a function that sets up the fake gateway."""
 
     async def _setup_gateway(
-        lamps: tuple[dict, ...] = ALL_LAMPS, zones: tuple[dict, ...] = ()
+        lamps: tuple[dict, ...] = ALL_LAMPS,
+        zones: tuple[dict, ...] = (),
+        wall_switches: tuple[dict, ...] = (),
     ) -> MockConfigEntry:
         entry = MockConfigEntry(
             domain=DOMAIN,
@@ -114,6 +116,7 @@ def setup_gateway(
                 "version": "1.0.0",
                 "lamps": list(lamps),
                 "zones": list(zones),
+                "wall_switches": list(wall_switches),
             },
         )
         entry.add_to_hass(hass)

@@ -27,6 +27,7 @@ class FakeLamp:
     present: bool = True
     fading: bool = False
     failure: bool = False
+    gear_failure: bool = False
     ignore_off: int = 0
     groups: int = 0
     asleep: int = 0  # Messages for its groups that it will miss
@@ -43,6 +44,7 @@ class FakeGateway:
         self.connections = 0
         self.unit_prefix = False
         self.silent = False
+        self.bus_fault: bool | None = False  # None: the command is not known
         self.mute_next = 0
         self.reject_next = 0
         self.no_answer_next = 0
@@ -128,6 +130,12 @@ class FakeGateway:
             if self.ring:
                 self.last_ring = self.ring.popleft()
             return self.last_ring
+        if name == "DALI BUS ERROR":
+            if self.bus_fault is None:
+                return "ERR"
+            return f"DBERR:{int(self.bus_fault)},0x{int(self.bus_fault):X}"
+        if self.bus_fault and "LAMP" in name:
+            return "ERR:DALI BUS ERROR"
         if name == "VERSION":
             return "VERSION:4.0.0"
         handler = getattr(self, "_" + name.lower().replace(" ", "_"), None)
@@ -196,7 +204,12 @@ class FakeGateway:
     def _lamp_command_answer(self, _a: int, lamp: FakeLamp, values: list[int]) -> str:
         if not lamp.present:
             return NO_ANSWER
-        status = (lamp.failure << 1) | (bool(lamp.level) << 2) | (lamp.fading << 4)
+        status = (
+            lamp.gear_failure
+            | (lamp.failure << 1)
+            | (bool(lamp.level) << 2)
+            | (lamp.fading << 4)
+        )
         answers = {
             0x90: status,
             0x91: 255,

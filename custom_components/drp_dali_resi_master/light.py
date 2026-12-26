@@ -19,7 +19,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.group import IntegrationSpecificGroup
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import slugify
 
 from .const import CONF_MAX_KELVIN, CONF_MIN_KELVIN
 from .coordinator import (
@@ -29,7 +28,7 @@ from .coordinator import (
     async_turn_off_lamps,
     async_turn_on_lamps,
 )
-from .entity import DaliEntity
+from .entity import NamedDaliEntity
 from .power import PowerSupply
 from .resi_gateway import DEVICE_TYPES, MAX_LEVEL
 
@@ -47,11 +46,6 @@ def to_dali(value: int) -> int:
 def from_dali(value: int) -> int:
     """Convert 0-254 to 0-255."""
     return min(255, round(value * 255 / MAX_LEVEL))
-
-
-def suggest_entity_id(name: str) -> str:
-    """Return the entity_id of a new light, without the name of the gateway."""
-    return f"{DOMAIN}.{slugify(name)}"
 
 
 def power_attributes(supply: PowerSupply | None) -> dict[str, Any]:
@@ -72,34 +66,13 @@ async def async_setup_entry(
     async_add_entities(DaliLightGroup(entry, group) for group in data.groups)
 
 
-class DaliLightEntity(DaliEntity, LightEntity):
-    """A light with its own full name."""
-
-    @property
-    def _cached_friendly_name(self) -> tuple[str | None, str | None]:
-        """Keep the name of the gateway out of the name shown for the light.
-
-        Home Assistant puts the name of the device before the name of all of its
-        entities, but here the device is the gateway. This is not a public hook:
-        without it the lights work the same, with a longer name.
-        """
-        name = self.name if isinstance(self.name, str) else None
-        return name, (self.registry_entry and self.registry_entry.name) or name
-
-    @_cached_friendly_name.setter
-    def _cached_friendly_name(self, value: object) -> None:
-        """Ignore the name computed by Home Assistant."""
-
-
-class DaliLight(CoordinatorEntity[LampCoordinator], DaliLightEntity):
+class DaliLight(CoordinatorEntity[LampCoordinator], NamedDaliEntity, LightEntity):
     """A DALI lamp."""
 
     def __init__(self, entry: DaliConfigEntry, coordinator: LampCoordinator) -> None:
         """Initialise the light."""
         CoordinatorEntity.__init__(self, coordinator)
-        DaliLightEntity.__init__(self, entry)
-        self._attr_name = coordinator.config[CONF_NAME]
-        self.entity_id = suggest_entity_id(coordinator.config[CONF_NAME])
+        NamedDaliEntity.__init__(self, entry, DOMAIN, coordinator.config[CONF_NAME])
         self._attr_unique_id = coordinator.unique_id
         self._attr_color_mode = ColorMode(coordinator.color_mode)
         self._attr_supported_color_modes = {self._attr_color_mode}
@@ -209,22 +182,20 @@ class DaliLight(CoordinatorEntity[LampCoordinator], DaliLightEntity):
         await self.coordinator.async_turn_off()
 
 
-class DaliLightGroup(DaliLightEntity):
+class DaliLightGroup(NamedDaliEntity, LightEntity):
     """The lamps of a zone, or some of them, as a single light."""
 
     _attr_icon = "mdi:lightbulb-group"
 
     def __init__(self, entry: DaliConfigEntry, group: LampGroup) -> None:
         """Initialise the light."""
-        super().__init__(entry)
+        super().__init__(entry, DOMAIN, group.name)
         self._lamps = group.lamps
         self._supply = group.supply
         self._commanding = 0
         self.group = IntegrationSpecificGroup(
             self, [lamp.unique_id for lamp in group.lamps]
         )
-        self._attr_name = group.name
-        self.entity_id = suggest_entity_id(group.name)
         self._attr_unique_id = group.unique_id
         self._attr_color_mode = (
             ColorMode.BRIGHTNESS

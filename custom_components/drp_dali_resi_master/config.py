@@ -23,6 +23,7 @@ import voluptuous as vol
 from .const import (
     CONF_ADDRESS,
     CONF_COLOR_MODE,
+    CONF_DALI_GROUP,
     CONF_GROUPS,
     CONF_LAMPS,
     CONF_MAX_KELVIN,
@@ -31,6 +32,7 @@ from .const import (
     CONF_SWITCH_CONSTRAINT,
     CONF_VERSION,
     CONF_WALL_SWITCH_POWER,
+    CONF_WALL_SWITCHES,
     CONF_ZONES,
     DEFAULT_MAX_KELVIN,
     DEFAULT_MIN_KELVIN,
@@ -40,6 +42,7 @@ from .const import (
     DEFAULT_TIMEOUT,
     LEGACY_COLOR_MODES,
     MAX_ADDRESS,
+    MAX_DALI_GROUP,
     MIN_SCAN_INTERVAL,
     SUPPORTED_COLOR_MODES,
 )
@@ -113,6 +116,16 @@ _ZONE_SCHEMA = vol.All(
     ),
     _check_zone,
 )
+# A wall switch talks to a DALI group: its name is only known here.
+_WALL_SWITCH_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_NAME): cv.string,
+        vol.Required(CONF_UNIQUE_ID): cv.string,
+        vol.Required(CONF_DALI_GROUP): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=MAX_DALI_GROUP)
+        ),
+    }
+)
 _GATEWAY_SCHEMA = vol.Schema(
     {
         vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
@@ -123,6 +136,9 @@ _GATEWAY_SCHEMA = vol.Schema(
         vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): _SCAN_INTERVAL,
         vol.Optional(CONF_LAMPS, default=list): vol.All(cv.ensure_list, [_LAMP_SCHEMA]),
         vol.Optional(CONF_ZONES, default=list): vol.All(cv.ensure_list, [_ZONE_SCHEMA]),
+        vol.Optional(CONF_WALL_SWITCHES, default=list): vol.All(
+            cv.ensure_list, [_WALL_SWITCH_SCHEMA]
+        ),
     }
 )
 
@@ -167,6 +183,7 @@ def _gateway(value: Any) -> dict[str, Any]:
             CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
             CONF_LAMPS: lamps,
             CONF_ZONES: [],
+            CONF_WALL_SWITCHES: [],
             CONF_LIGHTS: True,
         }
     return _GATEWAY_SCHEMA(value)
@@ -205,6 +222,7 @@ def _merge(gateways: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if key in merged:
             merged[key][CONF_LAMPS] += gateway[CONF_LAMPS]
             merged[key][CONF_ZONES] += gateway[CONF_ZONES]
+            merged[key][CONF_WALL_SWITCHES] += gateway[CONF_WALL_SWITCHES]
         else:
             merged[key] = gateway
     unique_ids: set[str] = set()
@@ -214,7 +232,18 @@ def _merge(gateways: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if lamp[CONF_ADDRESS] in addresses:
                 raise vol.Invalid(f"DALI address {lamp[CONF_ADDRESS]} is used twice")
             addresses.add(lamp[CONF_ADDRESS])
-        for unique_id in iter_unique_ids(gateway):
+        dali_groups: set[int] = set()
+        for switch in gateway[CONF_WALL_SWITCHES]:
+            if switch[CONF_DALI_GROUP] in dali_groups:
+                raise vol.Invalid(
+                    f"wall switch {switch[CONF_NAME]}: DALI group"
+                    f" {switch[CONF_DALI_GROUP]} is used twice"
+                )
+            dali_groups.add(switch[CONF_DALI_GROUP])
+        for unique_id in (
+            *iter_unique_ids(gateway),
+            *(switch[CONF_UNIQUE_ID] for switch in gateway[CONF_WALL_SWITCHES]),
+        ):
             if unique_id in unique_ids:
                 raise vol.Invalid(f"unique_id {unique_id} is used twice")
             unique_ids.add(unique_id)

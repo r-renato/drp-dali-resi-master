@@ -7,6 +7,41 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "lamp_problem": {
+        "state_attributes": {
+          "reasons": {
+            "name": "Motivi",
+            "state": {
+              "no_answer": "Non risponde",
+              "gear_failure": "Guasto alimentatore",
+              "lamp_failure": "Guasto lampada"
+            }
+          }
+        }
+      }
+    },
+    "event": {
+      "wall_switch": {
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "pressed": "Toccato"
+            }
+          },
+          "command": {
+            "name": "Comando inviato",
+            "state": {
+              "on": "Acceso",
+              "off": "Spento"
+            }
+          },
+          "dali_group": {
+            "name": "Gruppo DALI"
+          }
+        }
+      }
+    },
     "sensor": {
       "configuration_version": {
         "name": "Versione configurazione"

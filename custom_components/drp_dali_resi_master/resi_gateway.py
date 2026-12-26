@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
-from .resi_client import Reply, ResiClient
+from .resi_client import Reply, ResiClient, ResiCommandError
 
 MASK = 255
 MASK16 = 65535
@@ -117,6 +117,19 @@ class ResiGateway:
         """Return the firmware version of the gateway."""
         reply = await self.client.request("#VERSION", "VERSION")
         return ".".join(reply.fields)
+
+    async def bus_error(self) -> bool | None:
+        """Return if the DALI bus is out of order; None if the gateway cannot tell.
+
+        It is so with a short circuit, an overload or no DALI power supply.
+        """
+        try:
+            reply = await self.client.request("#DALI BUS ERROR", "DBERR", poll=True)
+        except ResiCommandError as err:
+            # The same words are used to reject any command while it lasts.
+            return True if "BUS ERROR" in str(err).partition("(")[2] else None
+        value = _int(reply.fields[0]) if reply.fields else None
+        return None if value is None else value != 0
 
     async def query(self, lamp: int, query: Query, *, poll: bool = False) -> int | None:
         """Send a DALI query; None when the lamp does not answer."""

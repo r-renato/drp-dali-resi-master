@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass, replace
 from datetime import timedelta
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -23,9 +23,13 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import CONF_ADDRESS, CONF_COLOR_MODE, DOMAIN
+from .health import GatewayHealth
 from .power import PowerSupply
 from .resi_client import ResiCommandError, ResiError
 from .resi_gateway import MASK, MAX_LEVEL, BusCommand, Query, ResiGateway
+
+if TYPE_CHECKING:
+    from .bus_monitor import BusMonitor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,7 +57,17 @@ QUERY_ATTEMPTS = 2
 # Checks during a fade before the reported level is trusted anyway.
 MAX_FADE_CHECKS = 10
 
+# How long a lamp with power must be silent to be reported as a problem. It is
+# longer than the time needed to find out that the whole bus is out of order.
+NO_ANSWER_TIME = 180.0
+
+STATUS_GEAR_FAILURE = 1 << 0
+STATUS_LAMP_FAILURE = 1 << 1
 STATUS_FADE_RUNNING = 1 << 4
+
+PROBLEM_NO_ANSWER = "no_answer"
+PROBLEM_GEAR_FAILURE = "gear_failure"
+PROBLEM_LAMP_FAILURE = "lamp_failure"
 
 CHANNEL_COUNT = {"rgb": 3, "rgbw": 4, "rgbww": 5}
 
@@ -128,6 +142,8 @@ class RuntimeData:
     metadata: GatewayMetadata
     lamps: list[LampCoordinator]
     groups: list[LampGroup]
+    health: GatewayHealth
+    bus: BusMonitor
     save: Callable[[], Awaitable[None]]
 
 
@@ -177,6 +193,11 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self.error_count = 0
         self._on_dali_groups = on_dali_groups
         self._dali_groups_read = False
+        # What is wrong with the lamp, None until it is known. Without power it
+        # cannot be checked and stays as it was.
+        self.problems: tuple[str, ...] | None = None
+        self._reported: frozenset[str] = frozenset()
+        self._silent_since: float | None = None
         self._misses = 0
         self._fade_checks = 0
         # Bumped by every command, so that a poll that was already running
@@ -227,6 +248,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
     def async_power_changed(self, old: str, new: str) -> None:
         """React to the relay that feeds the lamp."""
         self._misses = 0
+        self._silent_since = None
         self._commands += 1
         self._pending = None
         if new == STATE_ON:
@@ -324,10 +346,12 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         commands = self._commands
         try:
             state = await self._async_read()
+            self._async_check_problems(state)
             if state is not None:
                 state = await self._async_confirm(state, commands)
         except ResiError as err:
             self.error_count += 1
+            self._silent_since = None
             self._async_schedule_verify(UNAVAILABLE_RETRY_DELAY)
             raise UpdateFailed(str(err)) from err
         if commands != self._commands and (state or self.last_update_success):
@@ -342,6 +366,38 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             raise UpdateFailed(f"No answer from DALI address {self.address}")
         self._misses = 0
         return state
+
+    @callback
+    def _async_check_problems(self, state: LampState | None) -> None:
+        """Look for faults in what was just read."""
+        if self.power != STATE_ON:
+            return
+        problems = self.problems
+        if state is None:
+            now = self.hass.loop.time()
+            if self._silent_since is None or (
+                not self.config_entry.runtime_data.health.reliable
+            ):
+                self._silent_since = now
+            elif now - self._silent_since >= NO_ANSWER_TIME:
+                problems = (PROBLEM_NO_ANSWER,)
+        else:
+            self._silent_since = None
+            status = state.status or 0
+            reported = frozenset(
+                problem
+                for problem, bit in (
+                    (PROBLEM_GEAR_FAILURE, STATUS_GEAR_FAILURE),
+                    (PROBLEM_LAMP_FAILURE, STATUS_LAMP_FAILURE),
+                )
+                if status & bit
+            )
+            # Believed when it is there twice in a row.
+            problems = tuple(sorted(reported & self._reported))
+            self._reported = reported
+        if problems != self.problems:
+            self.problems = problems
+            self.async_update_listeners()
 
     async def _async_confirm(self, state: LampState, commands: int) -> LampState:
         """Repeat once the last command if the lamp did not apply all of it.

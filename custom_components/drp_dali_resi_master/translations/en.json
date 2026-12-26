@@ -7,6 +7,41 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "lamp_problem": {
+        "state_attributes": {
+          "reasons": {
+            "name": "Reasons",
+            "state": {
+              "no_answer": "No answer",
+              "gear_failure": "Control gear failure",
+              "lamp_failure": "Lamp failure"
+            }
+          }
+        }
+      }
+    },
+    "event": {
+      "wall_switch": {
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "pressed": "Pressed"
+            }
+          },
+          "command": {
+            "name": "Command sent",
+            "state": {
+              "on": "On",
+              "off": "Off"
+            }
+          },
+          "dali_group": {
+            "name": "DALI group"
+          }
+        }
+      }
+    },
     "sensor": {
       "configuration_version": {
         "name": "Configuration version"

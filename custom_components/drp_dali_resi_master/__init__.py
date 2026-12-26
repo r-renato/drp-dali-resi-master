@@ -27,6 +27,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 import voluptuous as vol
 
+from .binary_sensor import bus_problem_id, gateway_connection_id, lamp_problem_id
 from .bus_monitor import BusMonitor
 from .config import GATEWAYS_SCHEMA, iter_lamps, iter_unique_ids
 from .const import (
@@ -40,6 +41,7 @@ from .const import (
     CONF_SWITCH_CONSTRAINT,
     CONF_VERSION,
     CONF_WALL_SWITCH_POWER,
+    CONF_WALL_SWITCHES,
     CONF_ZONES,
     DEFAULT_MAX_KELVIN,
     DEFAULT_MIN_KELVIN,
@@ -55,14 +57,21 @@ from .coordinator import (
     LampGroup,
     RuntimeData,
 )
+from .event import lamp_event_id
+from .health import GatewayHealth
 from .power import PowerSupply
 from .resi_client import ResiClient, ResiConnectionError, ResiError
 from .resi_gateway import ResiGateway
-from .sensor import configuration_version_id
+from .sensor import configuration_version_id, lamps_with_problems_id
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.LIGHT, Platform.SENSOR]
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
+    Platform.EVENT,
+    Platform.LIGHT,
+    Platform.SENSOR,
+]
 
 STORAGE_VERSION = 1
 STORAGE_DELAY = 10
@@ -240,7 +249,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: DaliConfigEntry) -> bool
             store.async_delay_save(lambda: dali_groups, STORAGE_DELAY)
 
     lamps, groups, supplies = _build(hass, entry, gateway, dali_groups, on_dali_groups)
-    entry.runtime_data = RuntimeData(gateway, metadata, lamps, groups, save)
+    health = GatewayHealth(hass, entry, gateway)
+    bus = BusMonitor(hass, entry, gateway, lamps)
+    entry.runtime_data = RuntimeData(
+        gateway, metadata, lamps, groups, health, bus, save
+    )
     for supply in supplies:
         entry.async_on_unload(supply.async_start())
     for lamp in lamps:
@@ -251,13 +264,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: DaliConfigEntry) -> bool
 
     async def first_refresh() -> None:
         # In the background: a bus can have 64 lamps, one request at a time.
+        await health.async_refresh()
         for lamp in lamps:
             await lamp.async_refresh()
 
     entry.async_create_background_task(hass, first_refresh(), f"{DOMAIN} first refresh")
-    entry.async_create_background_task(
-        hass, BusMonitor(hass, entry, gateway, lamps).run(), f"{DOMAIN} bus monitor"
-    )
+    entry.async_create_background_task(hass, bus.run(), f"{DOMAIN} bus monitor")
     return True
 
 
@@ -340,6 +352,20 @@ def _async_remove_old_entities(hass: HomeAssistant, entry: DaliConfigEntry) -> N
     }
     if entry.data.get(CONF_VERSION):
         expected.add((Platform.SENSOR, configuration_version_id(entry)))
+    expected |= {
+        (Platform.SENSOR, lamps_with_problems_id(entry)),
+        (Platform.BINARY_SENSOR, bus_problem_id(entry)),
+        (Platform.BINARY_SENSOR, gateway_connection_id(entry)),
+    }
+    expected |= {
+        (Platform.EVENT, switch[CONF_UNIQUE_ID])
+        for switch in entry.data.get(CONF_WALL_SWITCHES, [])
+    }
+    for lamp in entry.runtime_data.lamps:
+        expected.add((Platform.BINARY_SENSOR, lamp_problem_id(lamp.unique_id)))
+        # Zero means that no wall switch commands the lamp.
+        if lamp.dali_groups != 0:
+            expected.add((Platform.EVENT, lamp_event_id(lamp.unique_id)))
     for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
         if (entity.domain, entity.unique_id) not in expected:
             _LOGGER.info("Removing %s: it is not in the YAML", entity.entity_id)

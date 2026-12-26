@@ -9,6 +9,8 @@ Ethernet, tramite il protocollo ASCII su TCP.
 - Relè di alimentazione acceso da solo quando serve una lampada.
 - Pulsanti a muro DALI: lo stato si aggiorna in circa un secondo e, se richiesto,
   il pulsante accende anche il relè.
+- Pulsanti a muro come eventi, per usarli anche nelle automazioni.
+- Avvisi di guasto per ogni lampada, per il bus DALI e per il gateway.
 - Tutte le entità in un solo dispositivo, il gateway.
 
 L'integrazione **non modifica mai** le impostazioni salvate nelle lampade e non
@@ -69,6 +71,11 @@ drp_dali_resi_master:
           - name: "Kitchen tavolo"
             unique_id: "group_kitchen_table"
             lamps: [10, 20]
+
+    wall_switches:             # pulsanti a muro, uno per gruppo DALI
+      - name: "Kitchen wall switch"
+        unique_id: "wall_switch_kitchen"
+        dali_group: 2
 ```
 
 **Gateway**
@@ -102,6 +109,14 @@ drp_dali_resi_master:
 | `scan_interval` | solo se diverso da quello del gateway |
 | `min_kelvin`, `max_kelvin` | intervallo di una lampada `color_temp` (predefinito 1000-10000) |
 
+**Pulsante a muro** (`wall_switches`, facoltativo)
+
+| Chiave | |
+|---|---|
+| `name` | nome del pulsante; crea `event.…` |
+| `unique_id` | identificativo, da non cambiare |
+| `dali_group` | gruppo DALI a cui parla il pulsante, 0-15 |
+
 Una lampada può stare in più gruppi della sua zona. Una lampada tolta dallo YAML
 sparisce da Home Assistant al riavvio.
 
@@ -124,6 +139,47 @@ sparisce da Home Assistant al riavvio.
   spento per conto suo: dopo un'accensione dal relè, per spegnere può servire un
   tocco in più.
 
+## Pulsanti a muro come eventi
+
+| Entità | Scatta quando |
+|---|---|
+| `event.<pulsante>` | qualcuno tocca un pulsante di quel gruppo DALI |
+| `event.<lampada>_wall_switch` | un pulsante comanda quella lampada |
+
+Lo stato è l'ora dell'ultimo tocco. Gli attributi `command` (`on`, `off` o vuoto se non è
+noto) e `dali_group` descrivono il messaggio inviato. Gli eventi delle lampade nascono da
+soli, dopo la prima lettura a relè acceso, solo per quelle che sono in un gruppo DALI.
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.kitchen_wall_switch
+    not_from: unavailable
+    not_to: unavailable
+```
+
+- È solo ascolto: il pulsante comanda le sue lampade come sempre. Scatta anche a relè spento.
+- Il pulsante alterna acceso e spento per conto suo: conta il tocco, non `command`.
+- Due pulsanti sullo stesso gruppo non si distinguono.
+- I comandi di Home Assistant e i messaggi di prima dell'avvio non contano come tocchi.
+
+## Avvisi di guasto
+
+| Entità | |
+|---|---|
+| `binary_sensor.<lampada>_problem` | problema della lampada; il motivo è in `reasons` |
+| `binary_sensor.dali_bus_problem` | corto circuito, sovraccarico o alimentazione DALI assente |
+| `binary_sensor.dali_gateway_connection` | il gateway risponde |
+| `sensor.dali_lamps_with_problems` | quante lampade hanno un problema; quali in `lamps` |
+
+Motivi: `no_answer` (alimentata ma muta da almeno 3 minuti), `lamp_failure` e
+`gear_failure` (segnalati dall'alimentatore in due letture di fila).
+
+- A relè spento una lampada non si può controllare: resta l'ultimo esito, o sconosciuto se
+  non c'è ancora.
+- Se il problema è del bus o del gateway, le lampade non vengono incolpate.
+- Il bus viene controllato ogni minuto e segnalato alla seconda lettura di fila.
+
 ## Aggiornamento
 
 Fai prima un **backup**.
@@ -131,6 +187,10 @@ Fai prima un **backup**.
 Per tornare dalla 3.1 alla 3.0 senza ripristinarlo, rimetti la cartella della 3.0 e il
 vecchio YAML, elimina la voce dell'integrazione da Impostazioni > Dispositivi e servizi
 e riavvia: la 3.0 non sa leggere la voce della 3.1, ma la ricrea dallo YAML.
+
+**Dalla 3.1** — sostituisci la cartella e riavvia: le nuove entità compaiono da sole. Per
+gli eventi dei pulsanti aggiungi `wall_switches` allo YAML. Per tornare alla 3.1 rimetti la
+sua cartella e togli `wall_switches`, che non conosce.
 
 **Dalla 3.0** — sostituisci la cartella dell'integrazione, passa al nuovo formato
 YAML mantenendo gli stessi `unique_id` e riavvia. Le luci conservano `entity_id`,
@@ -168,7 +228,10 @@ passa ai tempi della versione 1, segnalandolo nel log.
 | `power.py` | relè di alimentazione |
 | `bus_monitor.py` | ascolto dei pulsanti a muro |
 | `light.py` | lampade, zone e gruppi |
-| `sensor.py` | versione della configurazione |
+| `event.py` | pulsanti a muro come eventi |
+| `health.py` | controllo periodico di gateway e bus |
+| `binary_sensor.py` | guasti di lampade, bus e gateway |
+| `sensor.py` | versione della configurazione, lampade con problemi |
 | `config_flow.py` | creazione della voce dallo YAML |
 
 ## Test

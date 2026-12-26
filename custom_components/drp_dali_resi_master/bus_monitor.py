@@ -7,11 +7,11 @@ removes the oldest one; when there is none left the last one is repeated.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import logging
 
 from homeassistant.const import CONF_NAME, STATE_OFF, STATE_ON
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
@@ -27,6 +27,8 @@ ERROR_DELAY = 5.0
 # After a longer silence the messages in the buffer are history: they must not
 # switch anything on.
 STALE_AFTER = 5.0
+# A switch can repeat its message while it is touched: it is still one touch.
+REPEAT_TIME = 1.0
 
 
 class BusMonitor:
@@ -44,6 +46,23 @@ class BusMonitor:
         self._entry = entry
         self._gateway = gateway
         self._lamps = list(lamps)
+        self._listeners: list[Callable[[BusCommand], None]] = []
+        self._touch: tuple[BusCommand, float] | None = None
+
+    @callback
+    def async_listen(self, listener: Callable[[BusCommand], None]) -> CALLBACK_TYPE:
+        """Call a function each time somebody touches a wall switch."""
+        self._listeners.append(listener)
+        return lambda: self._listeners.remove(listener)
+
+    @callback
+    def _async_notify(self, command: BusCommand) -> None:
+        now = self.hass.loop.time()
+        last, self._touch = self._touch, (command, now)
+        if last and last[0] == command and now - last[1] < REPEAT_TIME:
+            return
+        for listener in list(self._listeners):
+            listener(command)
 
     async def run(self) -> None:
         """Read the messages for ever."""
@@ -89,6 +108,8 @@ class BusMonitor:
                 )
                 or "no known lamp",
             )
+        if live:
+            self._async_notify(command)
         to_power: dict[PowerSupply, list[LampCoordinator]] = {}
         for lamp in self._lamps:
             addressed = lamp.is_addressed_by(command)
