@@ -256,10 +256,14 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
     @callback
     def async_bus_command(self, level: int | None) -> None:
         """Take note that somebody else commanded the lamp, then read it."""
+        if not self.last_update_success:
+            # It does not answer: it is already tried again from time to time,
+            # and waiting for it would delay the others.
+            return
         self._commands += 1
         self._pending = None
         self._fade_checks = 0
-        if level is not None and self.data is not None and self.last_update_success:
+        if level is not None and self.data is not None:
             self.async_set_updated_data(
                 replace(self.data, level=min(level, self.max_level))
             )
@@ -296,7 +300,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             self.error_count += 1
             self._async_schedule_verify(UNAVAILABLE_RETRY_DELAY)
             raise UpdateFailed(str(err)) from err
-        if commands != self._commands:
+        if commands != self._commands and (state or self.last_update_success):
             return self.data
         if state is None:
             self.error_count += 1

@@ -10,7 +10,7 @@ import asyncio
 from collections.abc import Iterable
 import logging
 
-from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.const import CONF_NAME, STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
@@ -77,7 +77,18 @@ class BusMonitor:
 
     @callback
     def _async_handle(self, command: BusCommand, live: bool) -> None:
-        _LOGGER.debug("Command from the bus: %s%s", command, "" if live else " (old)")
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug(
+                "Command from the bus: %s%s, for %s",
+                command,
+                "" if live else " (old)",
+                ", ".join(
+                    f"{lamp.address} {lamp.config[CONF_NAME]} (power {lamp.power})"
+                    for lamp in self._lamps
+                    if lamp.is_addressed_by(command)
+                )
+                or "no known lamp",
+            )
         to_power: dict[PowerSupply, list[LampCoordinator]] = {}
         for lamp in self._lamps:
             addressed = lamp.is_addressed_by(command)

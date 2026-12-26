@@ -198,6 +198,27 @@ async def test_lamp_that_never_answers(
     assert hass.states.get("light.bri").state == "unavailable"
 
 
+async def test_wall_switch_does_not_revive_a_dead_lamp(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch, caplog
+) -> None:
+    """As seen on the real bus with a lamp that never answers."""
+    monkeypatch.setattr(coordinator, "MISS_RETRY_DELAY", 0.05)
+    entry = await kitchen(True)
+    gateway.lamps[0].present = False
+    await entry.runtime_data.lamps[0].async_refresh()
+    await wait_for(lambda: hass.states.get("light.bri").state == "unavailable")
+    caplog.clear()
+    gateway.requests.clear()
+    for level in (254, 0, 254):
+        gateway.wall_switch(2, level)
+        await asyncio.sleep(0.15)
+    await wait_for(lambda: hass.states.get("light.cct").state == "on")
+    assert hass.states.get("light.bri").state == "unavailable"
+    assert "recovered" not in caplog.text
+    assert not [r for r in gateway.requests if r.startswith("#LAMP COMMAND ANSWER:0=")]
+    assert "1 Cct (power on)" in caplog.text
+
+
 async def test_dead_lamp_does_not_delay_the_others(
     hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay, monkeypatch
 ) -> None:
