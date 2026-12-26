@@ -50,6 +50,7 @@ class FakeGateway:
         self.lose_level = 0
         self.require_wakeup = False
         self.port = 0
+        self._clients: set[asyncio.Task[None]] = set()
         self.delay = 0.0
         self.ring: deque[str] = deque(maxlen=255)
         self.ring_counter = 0
@@ -69,9 +70,8 @@ class FakeGateway:
         if self._server:
             self._server.close()
             self.drop_clients()
-            while self._writers:
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0)
+            if self._clients:
+                await asyncio.wait(self._clients)
             self._server = None
 
     async def _serve(
@@ -79,6 +79,10 @@ class FakeGateway:
     ) -> None:
         self.connections += 1
         self._writers.add(writer)
+        task = asyncio.current_task()
+        assert task is not None
+        self._clients.add(task)
+        task.add_done_callback(self._clients.discard)
         buffer = b""
         awake = False
         try:
