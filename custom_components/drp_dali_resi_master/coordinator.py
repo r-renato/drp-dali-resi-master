@@ -25,7 +25,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import CONF_ADDRESS, CONF_COLOR_MODE, DOMAIN
 from .health import GatewayHealth
 from .power import PowerSupply
-from .resi_client import ResiCommandError, ResiError
+from .resi_client import Poll, ResiCommandError, ResiError
 from .resi_gateway import MASK, MAX_LEVEL, BusCommand, Query, ResiGateway
 
 if TYPE_CHECKING:
@@ -353,7 +353,10 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             return self.data
         commands = self._commands
         try:
-            state = await self._async_read()
+            # Some lamps fall asleep after a second without messages and miss the
+            # next one: they are read one at a time, each of them in one go.
+            async with self.gateway.reading.turn(self._priority):
+                state = await self._async_read()
             self._async_check_problems(state)
             if state is not None:
                 state = await self._async_confirm(state, commands)
@@ -436,6 +439,8 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         # The lamp may be right: a wall switch may have been touched again just
         # before it was read. Do not undo that with the previous command.
         if not await self.config_entry.runtime_data.bus.async_catch_up():
+            # Not known: the command still waits to be confirmed, at the next check.
+            self._async_schedule_verify()
             return state
         async with self._command_lock:
             if commands != self._commands:
@@ -478,11 +483,14 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             try:
                 if self.color_mode == "color_temp":
                     kelvin = (
-                        await self.gateway.get_kelvin(self.address, poll=True) or kelvin
+                        await self.gateway.get_kelvin(self.address, poll=Poll.ROUTINE)
+                        or kelvin
                     )
                 elif count := CHANNEL_COUNT.get(self.color_mode):
                     channels = (
-                        await self.gateway.get_channels(self.address, count, poll=True)
+                        await self.gateway.get_channels(
+                            self.address, count, poll=Poll.ROUTINE
+                        )
                         or channels
                     )
             except ResiCommandError as err:
@@ -524,11 +532,19 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 if self._on_dali_groups:
                     self._on_dali_groups(self.address, self.dali_groups)
 
+    def _priority(self) -> Poll:
+        """Return how soon the lamp must be read."""
+        if self._pending or self.hass.loop.time() < self._color_paused_until:
+            return Poll.SOON
+        return Poll.ROUTINE
+
     async def _async_query(self, query: Query) -> int | None:
         """Query the lamp; None when it does not give a valid answer."""
         for _ in range(QUERY_ATTEMPTS):
             try:
-                answer = await self.gateway.query(self.address, query, poll=True)
+                answer = await self.gateway.query(
+                    self.address, query, poll=Poll.ROUTINE
+                )
             except ResiCommandError as err:
                 _LOGGER.debug("Address %s: %s", self.address, err)
                 return None

@@ -1,6 +1,7 @@
 """Zones, groups, relays and wall switches."""
 
 import asyncio
+from itertools import pairwise
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -550,3 +551,62 @@ async def test_no_repetition_if_the_bus_cannot_be_read(
     monkeypatch.setattr(bus_monitor, "CATCH_UP_TIMEOUT", 0.05)
     assert await bus.async_catch_up() is False
     assert await entry.runtime_data.bus.async_catch_up() is True
+
+
+async def test_touch_during_a_slow_round_of_readings(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    """Many silent lamps are being read: the switches go first."""
+    entry = await kitchen(True)
+    silent = [
+        coordinator.LampCoordinator(
+            hass, entry, entry.runtime_data.gateway, lamp(f"L{a}", a, "brightness")
+        )
+        for a in range(20, 40)
+    ]
+    gateway.miss_delay = 0.1
+    tasks = [asyncio.create_task(lamp.async_refresh()) for lamp in silent]
+    await asyncio.sleep(0.15)
+    gateway.lamps[0].asleep = 1
+    gateway.wall_switch(2, 254)
+    # The whole round takes four seconds.
+    await wait_for(lambda: hass.states.get("light.bri").state == "on", 0.5)
+    await wait_for(lambda: gateway.lamps[0].level == 254, 1.2)
+    assert not all(task.done() for task in tasks)
+    gateway.miss_delay = 0
+    await asyncio.gather(*tasks)
+    for item in silent:
+        item._async_cancel_verify()
+
+
+async def test_repetition_is_not_forgotten(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    """If the bus cannot be read in time the check is done again."""
+    entry = await kitchen(True)
+    bus = entry.runtime_data.bus
+    catch_up, answers = bus.async_catch_up, [False, False]
+
+    async def late() -> bool:
+        return answers.pop() if answers else await catch_up()
+
+    monkeypatch.setattr(bus, "async_catch_up", late)
+    gateway.lamps[0].asleep = 1
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: gateway.lamps[0].level == 254, 2)
+    assert not answers
+
+
+async def test_a_lamp_is_read_in_one_go(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    """Otherwise it can fall asleep again between a request and the next."""
+    entry = await kitchen(True)
+    await asyncio.gather(*(lamp.async_refresh() for lamp in entry.runtime_data.lamps))
+    read = [
+        int(request.split(":")[1].split("=")[0].split(",")[0])
+        for request in gateway.requests
+        if request.startswith("#LAMP")
+    ]
+    changes = sum(a != b for a, b in pairwise(read))
+    assert changes == len(set(read)) - 1

@@ -13,6 +13,7 @@ import custom_components  # noqa: F401  (makes Home Assistant find this repo)
 from custom_components.drp_dali_resi_master import (
     bus_monitor,
     coordinator,
+    health,
     resi_client,
 )
 from custom_components.drp_dali_resi_master.const import DOMAIN
@@ -32,6 +33,7 @@ def _setup(
     monkeypatch.setattr(coordinator, "BUS_LEVEL_DELAY", 0.05)
     monkeypatch.setattr(bus_monitor, "INTERVAL", 0.02)
     monkeypatch.setattr(bus_monitor, "ERROR_DELAY", 0.1)
+    monkeypatch.setattr(health, "RETRY_DELAYS", (0.01, 0.01, 0.01))
     monkeypatch.setattr(resi_client, "RECONNECT_BACKOFF", 0.1)
     monkeypatch.setattr(resi_client, "REJECTED_RETRY_DELAYS", (0.01, 0.01, 0.01))
     # async_call_later defaults are bound at definition time.

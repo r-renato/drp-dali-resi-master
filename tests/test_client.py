@@ -7,6 +7,8 @@ import pytest
 
 from custom_components.drp_dali_resi_master.resi_client import (
     PACED_THRESHOLD,
+    Poll,
+    PollQueue,
     Reply,
     ResiClient,
     ResiCommandError,
@@ -131,12 +133,51 @@ async def test_commands_overtake_polling(
 ) -> None:
     await dali.client.connect()
     polls = [
-        asyncio.create_task(dali.query(1, Query.STATUS, poll=True)) for _ in range(20)
+        asyncio.create_task(dali.query(1, Query.STATUS, poll=Poll.ROUTINE))
+        for _ in range(20)
     ]
     await asyncio.sleep(0)
     await dali.set_level(0, 50)
     assert gateway.requests.index("#LAMP ARC POWER:0=50") <= 2
     await asyncio.gather(*polls)
+
+
+async def test_poll_queue() -> None:
+    """The most important first, even if it became so while it was waiting."""
+    queue = PollQueue()
+    order: list[str] = []
+    changing = Poll.ROUTINE
+
+    async def wait(name: str, priority) -> None:
+        async with queue.turn(priority):
+            order.append(name)
+
+    async with queue.turn(Poll.ROUTINE):
+        tasks = [
+            asyncio.create_task(wait(name, priority))
+            for name, priority in (
+                ("first", Poll.ROUTINE),
+                ("cancelled", Poll.BUS),
+                ("second", Poll.ROUTINE),
+                ("changed", lambda: changing),
+                ("bus", Poll.BUS),
+            )
+        ]
+        await asyncio.sleep(0)
+        tasks[1].cancel()
+        await asyncio.sleep(0)
+        changing = Poll.SOON
+    await asyncio.gather(*tasks, return_exceptions=True)
+    assert order == ["bus", "changed", "first", "second"]
+    # Cancelled just as its turn comes: the next one gets it.
+    async with queue.turn(Poll.BUS):
+        tasks = [asyncio.create_task(wait(name, Poll.BUS)) for name in "ab"]
+        await asyncio.sleep(0)
+    tasks[0].cancel()
+    async with asyncio.timeout(1):
+        await tasks[1]
+        await wait("c", Poll.BUS)
+    assert order[4:] == ["b", "c"]
 
 
 async def test_colour_temperature_without_a_comma(

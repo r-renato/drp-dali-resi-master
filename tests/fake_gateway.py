@@ -55,6 +55,8 @@ class FakeGateway:
         self.port = 0
         self._clients: set[asyncio.Task[None]] = set()
         self.delay = 0.0
+        self.miss_delay = 0.0  # How long it waits for a lamp that does not answer
+        self.bus_glitch = 0  # Checks that find a problem which then passes
         self.ring: deque[str] = deque(maxlen=255)
         self.ring_counter = 0
         self.last_ring = "CTR:0,1,16,0x00000000,0"
@@ -108,7 +110,10 @@ class FakeGateway:
                     awake = False
                     await asyncio.sleep(self.delay)
                     prefix = "#255," if self.unit_prefix else "#"
-                    writer.write(f"{prefix}{self._handle(request)}\r".encode())
+                    reply = self._handle(request)
+                    if reply == NO_ANSWER:
+                        await asyncio.sleep(self.miss_delay)
+                    writer.write(f"{prefix}{reply}\r".encode())
         except ConnectionError:
             pass
         finally:
@@ -131,6 +136,9 @@ class FakeGateway:
                 self.last_ring = self.ring.popleft()
             return self.last_ring
         if name == "DALI BUS ERROR":
+            if self.bus_glitch:
+                self.bus_glitch -= 1
+                return "DBERR:1,0x1"
             if self.bus_fault is None:
                 return "ERR"
             return f"DBERR:{int(self.bus_fault)},0x{int(self.bus_fault):X}"

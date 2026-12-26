@@ -10,9 +10,10 @@ This module does not depend on Home Assistant.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from enum import IntEnum
 import logging
 import re
 
@@ -56,6 +57,57 @@ def parse_reply(line: str) -> Reply | None:
     return Reply(name, tuple(f.strip() for f in fields.split(",")) if fields else ())
 
 
+class Poll(IntEnum):
+    """Who goes first among the requests that nobody is waiting for."""
+
+    BUS = 1  # Messages of the wall switches
+    SOON = 2  # Checks of what has just been commanded
+    ROUTINE = 3
+
+
+# The importance of a request can change while it waits.
+type PollPriority = Poll | Callable[[], Poll]
+
+
+class PollQueue:
+    """A lock that is given to the most important request, then to the oldest."""
+
+    def __init__(self) -> None:
+        """Initialise the lock."""
+        self._locked = False
+        self._waiting: list[tuple[PollPriority, asyncio.Future[None]]] = []
+
+    @asynccontextmanager
+    async def turn(self, priority: PollPriority) -> AsyncGenerator[None]:
+        """Hold the lock."""
+        if self._locked:
+            turn = asyncio.get_running_loop().create_future()
+            self._waiting.append((priority, turn))
+            try:
+                await turn
+            except asyncio.CancelledError:
+                if not turn.cancelled():
+                    self._next()
+                raise
+        self._locked = True
+        try:
+            yield
+        finally:
+            self._next()
+
+    def _next(self) -> None:
+        self._waiting = [item for item in self._waiting if not item[1].done()]
+        if not self._waiting:
+            self._locked = False
+            return
+        first = min(
+            self._waiting,
+            key=lambda item: item[0]() if callable(item[0]) else item[0],
+        )
+        self._waiting.remove(first)
+        first[1].set_result(None)
+
+
 class ResiClient:
     """Serialised, self-reconnecting connection to one gateway."""
 
@@ -69,7 +121,7 @@ class ResiClient:
         # Every exchange holds _bus. Polling also queues on _poll first, so at
         # most one poll is ever ahead of a user command.
         self._bus = asyncio.Lock()
-        self._poll = asyncio.Lock()
+        self._poll = PollQueue()
         self._retry_at = 0.0
         self._closed = False
         self._paced = False
@@ -86,20 +138,24 @@ class ResiClient:
         async with self._bus:
             await self._disconnect()
 
-    async def request(self, command: str, expect: str, *, poll: bool = False) -> Reply:
+    async def request(
+        self, command: str, expect: str, *, poll: PollPriority | None = None
+    ) -> Reply:
         """Send a command and return the reply called ``expect``.
 
         The gateway sometimes rejects a valid request, for instance while the
         lamps are powering up, so a rejected request is sent again.
         """
-        if not poll:
+        if poll is None:
             # Keep the bus while waiting: a newer command must not be undone by
             # the repetition of an older one.
             async with self._bus:
                 return await self._retry_rejected(
                     lambda: self._request(command, expect)
                 )
-        return await self._retry_rejected(lambda: self._poll_request(command, expect))
+        return await self._retry_rejected(
+            lambda: self._poll_request(command, expect, poll)
+        )
 
     async def _retry_rejected(self, send: Callable[[], Awaitable[Reply]]) -> Reply:
         for delay in REJECTED_RETRY_DELAYS:
@@ -119,7 +175,7 @@ class ResiClient:
         the gateway faster than they are read. User commands pass in between.
         """
         replies: list[Reply] = []
-        async with self._poll:
+        async with self._poll.turn(Poll.BUS):
             while len(replies) < limit:
                 async with self._bus:
                     self._check_backoff()
@@ -134,8 +190,10 @@ class ResiClient:
                     break
         return replies
 
-    async def _poll_request(self, command: str, expect: str) -> Reply:
-        async with self._poll, self._bus:
+    async def _poll_request(
+        self, command: str, expect: str, priority: PollPriority
+    ) -> Reply:
+        async with self._poll.turn(priority), self._bus:
             self._check_backoff()
             return await self._request(command, expect)
 

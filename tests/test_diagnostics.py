@@ -268,6 +268,10 @@ async def test_bus_problem(
     await check.async_refresh()
     assert (state(hass, BUS), state(hass, CONNECTION)) == ("off", "on")
     monkeypatch.setattr(coordinator, "NO_ANSWER_TIME", 0)
+    # A disturbance that passes by itself does not count.
+    gateway.bus_glitch = 2
+    await check.async_refresh()
+    assert check.reliable
     gateway.bus_fault = True
     await check.async_refresh()
     assert state(hass, BUS) == "off"

@@ -31,7 +31,7 @@ STALE_AFTER = 5.0
 # A switch can repeat its message while it is touched: it is still one touch.
 REPEAT_TIME = 1.0
 # How long to wait for the messages that are still in the buffer.
-CATCH_UP_TIMEOUT = 2.0
+CATCH_UP_TIMEOUT = 3.0
 
 
 class BusMonitor:

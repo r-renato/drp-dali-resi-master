@@ -10,7 +10,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
-from .resi_client import Reply, ResiClient, ResiCommandError
+from .resi_client import (
+    Poll,
+    PollPriority,
+    PollQueue,
+    Reply,
+    ResiClient,
+    ResiCommandError,
+)
 
 MASK = 255
 MASK16 = 65535
@@ -112,6 +119,8 @@ class ResiGateway:
     def __init__(self, client: ResiClient) -> None:
         """Initialise the gateway."""
         self.client = client
+        # Held by the lamp that is being read.
+        self.reading = PollQueue()
 
     async def version(self) -> str:
         """Return the firmware version of the gateway."""
@@ -124,14 +133,18 @@ class ResiGateway:
         It is so with a short circuit, an overload or no DALI power supply.
         """
         try:
-            reply = await self.client.request("#DALI BUS ERROR", "DBERR", poll=True)
+            reply = await self.client.request(
+                "#DALI BUS ERROR", "DBERR", poll=Poll.SOON
+            )
         except ResiCommandError as err:
             # The same words are used to reject any command while it lasts.
             return True if "BUS ERROR" in str(err).partition("(")[2] else None
         value = _int(reply.fields[0]) if reply.fields else None
         return None if value is None else value != 0
 
-    async def query(self, lamp: int, query: Query, *, poll: bool = False) -> int | None:
+    async def query(
+        self, lamp: int, query: Query, *, poll: PollPriority | None = None
+    ) -> int | None:
         """Send a DALI query; None when the lamp does not answer."""
         reply = await self.client.request(
             f"#LAMP COMMAND ANSWER:{lamp}=0x{query:02X}", "OK", poll=poll
@@ -160,7 +173,9 @@ class ResiGateway:
         """Set level and colour temperature of a DT8 Tc lamp."""
         await self.client.request(f"#LAMP TC KELVIN:{lamp},{level},{kelvin}", "OK")
 
-    async def get_kelvin(self, lamp: int, *, poll: bool = False) -> int | None:
+    async def get_kelvin(
+        self, lamp: int, *, poll: PollPriority | None = None
+    ) -> int | None:
         """Return the colour temperature of a DT8 Tc lamp."""
         reply = await self.client.request(f"#LAMP QUERY TC:{lamp}", "LQTC", poll=poll)
         # Seen so far, all with mirek as the third field:
@@ -182,7 +197,7 @@ class ResiGateway:
         await self.client.request(f"#LAMP RGBWAF:{values}", "OK")
 
     async def get_channels(
-        self, lamp: int, count: int, *, poll: bool = False
+        self, lamp: int, count: int, *, poll: PollPriority | None = None
     ) -> tuple[int, ...] | None:
         """Return the first channels of a DT8 RGBWAF lamp."""
         reply = await self.client.request(
