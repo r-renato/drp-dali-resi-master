@@ -6,6 +6,7 @@ It follows the command list of the RESI-L-DALI-SIO,ETH manual (firmware 4.0.0).
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from dataclasses import dataclass, field
 import re
 
@@ -27,6 +28,9 @@ class FakeLamp:
     fading: bool = False
     failure: bool = False
     ignore_off: int = 0
+    groups: int = 0
+    asleep: int = 0  # Messages for its groups that it will miss
+    power_on_level: int = 254
 
 
 class FakeGateway:
@@ -47,6 +51,11 @@ class FakeGateway:
         self.lose_level = 0
         self.require_wakeup = False
         self.port = 0
+        self._clients: set[asyncio.Task[None]] = set()
+        self.delay = 0.0
+        self.ring: deque[str] = deque(maxlen=255)
+        self.ring_counter = 0
+        self.last_ring = "CTR:0,1,16,0x00000000,0"
         self._server: asyncio.Server | None = None
         self._writers: set[asyncio.StreamWriter] = set()
 
@@ -62,7 +71,8 @@ class FakeGateway:
         if self._server:
             self._server.close()
             self.drop_clients()
-            await asyncio.sleep(0)
+            if self._clients:
+                await asyncio.wait(self._clients)
             self._server = None
 
     async def _serve(
@@ -70,6 +80,10 @@ class FakeGateway:
     ) -> None:
         self.connections += 1
         self._writers.add(writer)
+        task = asyncio.current_task()
+        assert task is not None
+        self._clients.add(task)
+        task.add_done_callback(self._clients.discard)
         buffer = b""
         awake = False
         try:
@@ -82,13 +96,15 @@ class FakeGateway:
                         awake = True
                         continue
                     request = line.decode()
-                    self.requests.append(request)
+                    if request != "#CHECK TELEGRAM RING":
+                        self.requests.append(request)
                     if self.silent or (self.require_wakeup and not awake):
                         continue
                     if self.mute_next:
                         self.mute_next -= 1
                         continue
                     awake = False
+                    await asyncio.sleep(self.delay)
                     prefix = "#255," if self.unit_prefix else "#"
                     writer.write(f"{prefix}{self._handle(request)}\r".encode())
         except ConnectionError:
@@ -108,6 +124,10 @@ class FakeGateway:
         if not match:
             return "ERR"
         name, arguments = match.groups()
+        if name == "CHECK TELEGRAM RING":
+            if self.ring:
+                self.last_ring = self.ring.popleft()
+            return self.last_ring
         if name == "VERSION":
             return "VERSION:4.0.0"
         handler = getattr(self, "_" + name.lower().replace(" ", "_"), None)
@@ -116,7 +136,35 @@ class FakeGateway:
         args = re.split("[=,]", arguments)
         lamp = self.lamps.get(int(args[0]), FakeLamp(present=False))
         values = [int(v, 0) if "." not in v else 0 for v in args[1:]]
-        return handler(int(args[0]), lamp, values)
+        reply = handler(int(args[0]), lamp, values)
+        if name.startswith("LAMP COMMAND"):
+            self.record(1, 16, (int(args[0]) << 1 | 1) << 8 | values[0])
+        if reply.startswith("OK:1,"):
+            self.record(2, 8, int(reply.split(",")[1]))
+        if name.startswith("LAMP QUERY"):
+            # On the bus the colour of a lamp takes many messages.
+            for _ in range(5):
+                self.record(1, 16, 0xA3E9)
+                self.record(1, 16, 0xC108)
+                self.record(1, 16, (int(args[0]) << 1 | 1) << 8 | 0xFA)
+                self.record(2, 8, 254)
+        return reply
+
+    def record(self, flag: int, bits: int, frame: int) -> None:
+        self.ring_counter += 1
+        self.ring.append(f"CTR:{self.ring_counter},{flag},{bits},0x{frame:08x},10")
+
+    def wall_switch(self, group: int, value: int, *, command: bool = False) -> None:
+        """Somebody touches a switch: the gateway is not involved."""
+        self.record(2, 16, (0x80 | group << 1 | command) << 8 | value)
+        for lamp in self.lamps.values():
+            if lamp.groups >> group & 1:
+                if lamp.asleep:
+                    lamp.asleep -= 1
+                elif not command:
+                    self._set(lamp, value)
+                elif lamp.level:
+                    self._set(lamp, lamp.level + (10 if value == 1 else -10))
 
     @staticmethod
     def _set(lamp: FakeLamp, level: int) -> None:
@@ -158,6 +206,8 @@ class FakeGateway:
             0xA0: lamp.level,
             0xA1: lamp.max_level,
             0xA2: lamp.min_level,
+            0xC0: lamp.groups & 255,
+            0xC1: lamp.groups >> 8,
         }
         if (answer := answers.get(values[0])) is None:
             return NO_ANSWER

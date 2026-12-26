@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 
-from homeassistant.config_entries import ConfigSubentryData
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components  # noqa: F401  (makes Home Assistant find this repo)
-from custom_components.drp_dali_resi_master import coordinator, resi_client
+from custom_components.drp_dali_resi_master import (
+    bus_monitor,
+    coordinator,
+    resi_client,
+)
 from custom_components.drp_dali_resi_master.const import DOMAIN
 
 from .fake_gateway import FakeGateway, FakeLamp
@@ -25,6 +28,10 @@ def _setup(
 ) -> None:
     monkeypatch.setattr(coordinator, "VERIFY_DELAY", 0.05)
     monkeypatch.setattr(coordinator, "POWER_ON_DELAY", 0.05)
+    monkeypatch.setattr(coordinator, "BUS_COMMAND_DELAY", 0.05)
+    monkeypatch.setattr(coordinator, "BUS_LEVEL_DELAY", 0.05)
+    monkeypatch.setattr(bus_monitor, "INTERVAL", 0.02)
+    monkeypatch.setattr(bus_monitor, "ERROR_DELAY", 0.1)
     monkeypatch.setattr(resi_client, "RECONNECT_BACKOFF", 0.1)
     monkeypatch.setattr(resi_client, "REJECTED_RETRY_DELAYS", (0.01, 0.01, 0.01))
     # async_call_later defaults are bound at definition time.
@@ -50,21 +57,18 @@ async def gateway() -> AsyncGenerator[FakeGateway]:
     await fake.stop()
 
 
-def lamp(name: str, address: int, mode: str, **extra: object) -> ConfigSubentryData:
-    """Build a lamp subentry."""
-    return ConfigSubentryData(
-        data={
-            "address": address,
-            "color_mode": mode,
-            "scan_interval": 3600,
-            "min_kelvin": 2700,
-            "max_kelvin": 6500,
-            **extra,
-        },
-        subentry_type="lamp",
-        title=name,
-        unique_id=f"id_{address}",
-    )
+def lamp(name: str, address: int, mode: str, **extra: object) -> dict:
+    """Build the configuration of a lamp."""
+    return {
+        "name": name,
+        "unique_id": f"id_{address}",
+        "address": address,
+        "color_mode": mode,
+        "scan_interval": 3600,
+        "min_kelvin": 2700,
+        "max_kelvin": 6500,
+        **extra,
+    }
 
 
 ALL_LAMPS = (
@@ -76,6 +80,18 @@ ALL_LAMPS = (
 )
 
 
+async def wait_read(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Wait for the first reading; the bus monitor never ends."""
+    await hass.async_block_till_done()
+    await wait_for(
+        lambda: all(
+            lamp.power != "on" or lamp.data or not lamp.last_update_success
+            for lamp in entry.runtime_data.lamps
+        )
+    )
+    await hass.async_block_till_done()
+
+
 @pytest.fixture
 def setup_gateway(
     hass: HomeAssistant, gateway: FakeGateway
@@ -83,21 +99,80 @@ def setup_gateway(
     """Return a function that sets up the fake gateway."""
 
     async def _setup_gateway(
-        lamps: tuple[ConfigSubentryData, ...] = ALL_LAMPS,
+        lamps: tuple[dict, ...] = ALL_LAMPS, zones: tuple[dict, ...] = ()
     ) -> MockConfigEntry:
         entry = MockConfigEntry(
             domain=DOMAIN,
+            version=2,
             title="Gateway",
             unique_id=f"127.0.0.1:{gateway.port}",
-            data={"host": "127.0.0.1", "port": gateway.port, "timeout": 0.3},
-            subentries_data=lamps,
+            data={
+                "host": "127.0.0.1",
+                "port": gateway.port,
+                "timeout": 0.3,
+                "scan_interval": 3600,
+                "version": "1.0.0",
+                "lamps": list(lamps),
+                "zones": list(zones),
+            },
         )
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
+        await wait_read(hass, entry)
         return entry
 
     return _setup_gateway
+
+
+class FakeRelay:
+    """A switch that feeds some lamps, which take a while to start."""
+
+    def __init__(self, hass: HomeAssistant, gateway: FakeGateway) -> None:
+        self.hass = hass
+        self.gateway = gateway
+        self.entity_id = "switch.relay"
+        self.addresses: list[int] = []
+        self.dead: list[int] = []
+        self.calls = 0
+        self.broken = False
+        self.start_delay = 0.2
+        self._timer: asyncio.TimerHandle | None = None
+        hass.services.async_register("switch", "turn_on", self._turn_on)
+
+    async def _turn_on(self, call: ServiceCall) -> None:
+        self.calls += 1
+        if not self.broken:
+            self.set(True)
+
+    def cancel(self) -> None:
+        """Forget the lamps that are starting."""
+        if self._timer:
+            self._timer.cancel()
+
+    def set(self, on: bool) -> None:
+        """Switch the relay."""
+
+        def start() -> None:
+            for address in self.addresses:
+                if address not in self.dead:
+                    lamp = self.gateway.lamps[address]
+                    lamp.present, lamp.level = True, lamp.power_on_level
+
+        if on:
+            self._timer = self.hass.loop.call_later(self.start_delay, start)
+        else:
+            for address in self.addresses:
+                self.gateway.lamps[address].present = False
+                self.gateway.lamps[address].level = 0
+        self.hass.states.async_set(self.entity_id, "on" if on else "off")
+
+
+@pytest.fixture
+def relay(hass: HomeAssistant, gateway: FakeGateway) -> Generator[FakeRelay]:
+    """Return a relay."""
+    fake = FakeRelay(hass, gateway)
+    yield fake
+    fake.cancel()
 
 
 async def wait_for(condition: Callable[[], bool], timeout: float = 5) -> None:

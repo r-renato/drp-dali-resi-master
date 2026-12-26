@@ -1,9 +1,15 @@
-"""Config flow and import of the version 1 YAML."""
+"""The YAML configuration and the upgrade from the previous versions."""
 
-from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
+from pathlib import Path
+
+from homeassistant.config_entries import (
+    SOURCE_USER,
+    ConfigEntryState,
+    ConfigSubentryData,
+)
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import (
+    area_registry as ar,
     device_registry as dr,
     entity_registry as er,
     issue_registry as ir,
@@ -15,22 +21,50 @@ from pytest_homeassistant_custom_component.common import (
     MockEntity,
     MockEntityPlatform,
 )
+import voluptuous as vol
 
+from custom_components.drp_dali_resi_master.config import GATEWAYS_SCHEMA
 from custom_components.drp_dali_resi_master.const import DOMAIN, LEGACY_DOMAIN
 
+from .conftest import wait_read
 from .fake_gateway import FakeGateway
 
-LAMP_INPUT = {
-    "name": "Studio",
-    "address": 1,
-    "color_mode": "color_temp",
-    "min_kelvin": 2700,
-    "max_kelvin": 6500,
-    "scan_interval": 60,
-}
+
+def lamp(name: str, address: int, mode: str = "brightness", **extra: object) -> dict:
+    return {
+        "name": name,
+        "unique_id": f"id_{address}",
+        "address": address,
+        "color_mode": mode,
+        **extra,
+    }
 
 
-def yaml(port: int, *lights: dict, name: str = "Casa") -> dict:
+def new_yaml(port: int, **extra: object) -> dict:
+    """Return a configuration in the current format."""
+    return {
+        "name": "DALI RESI Master",
+        "version": "1.0.0",
+        "host": "127.0.0.1",
+        "port": port,
+        "scan_interval": 60,
+        "lamps": [lamp("Emergenza", 3, "rgbww")],
+        "zones": [
+            {
+                "name": "Sala",
+                "unique_id": "zona_sala",
+                "switch": "switch.sala",
+                "wall_switch_power": True,
+                "lamps": [lamp("Luce Sala", 0), lamp("Bagno", 1, "color_temp")],
+                "groups": [{"name": "Relax", "unique_id": "relax", "lamps": [0]}],
+            }
+        ],
+        **extra,
+    }
+
+
+def old_yaml(port: int, *lights: dict, name: str = "Casa") -> dict:
+    """Return a configuration in the format of the versions up to 3.0."""
     return {
         "name": name,
         "host": "127.0.0.1",
@@ -40,82 +74,165 @@ def yaml(port: int, *lights: dict, name: str = "Casa") -> dict:
     }
 
 
-async def test_user_flow(hass: HomeAssistant, gateway: FakeGateway) -> None:
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}
-    )
-    assert result["type"] is FlowResultType.FORM
-    port = gateway.port
-    await gateway.stop()
-    user_input = {"name": "Casa", "host": "127.0.0.1", "port": port}
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], user_input
-    )
-    assert result["errors"] == {"base": "cannot_connect"}
-    await gateway.start(port)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], user_input
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.async_block_till_done(wait_background_tasks=True)
-    again = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}, data=user_input
-    )
-    assert again["reason"] == "already_configured"
+async def start(hass: HomeAssistant, *gateways: dict) -> MockConfigEntry | None:
+    """Start with a configuration; return the entry of the first gateway."""
+    config = {DOMAIN: list(gateways)} if gateways else {}
+    assert await async_setup_component(hass, DOMAIN, config)
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    assert entry.state is ConfigEntryState.LOADED
+    await wait_read(hass, entry)
+    return entry
 
 
-async def test_add_and_change_lamp(
-    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+def version_3_0(hass: HomeAssistant, port: int) -> MockConfigEntry:
+    """Return an installation left by version 3.0, with a device for each lamp."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        title="Casa",
+        unique_id=f"127.0.0.1:{port}",
+        data={"host": "127.0.0.1", "port": port, "timeout": 0.3},
+        subentries_data=[
+            ConfigSubentryData(
+                data={
+                    "address": address,
+                    "color_mode": "brightness",
+                    "scan_interval": 60,
+                    "min_kelvin": 1000,
+                    "max_kelvin": 10000,
+                    "switch_constraint": "switch.sala",
+                },
+                subentry_type="lamp",
+                title=name,
+                unique_id=f"id_{address}",
+            )
+            for address, name in ((0, "Luce Sala"), (1, "Bagno"), (2, "Tolta"))
+        ],
+    )
+    entry.add_to_hass(hass)
+    devices, entities = dr.async_get(hass), er.async_get(hass)
+    devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, entry.entry_id)},
+        name="Casa",
+    )
+    for subentry in entry.subentries.values():
+        device = devices.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            config_subentry_id=subentry.subentry_id,
+            identifiers={(DOMAIN, subentry.unique_id)},
+            name=subentry.title,
+        )
+        entities.async_get_or_create(
+            "light",
+            DOMAIN,
+            subentry.unique_id,
+            config_entry=entry,
+            config_subentry_id=subentry.subentry_id,
+            device_id=device.id,
+            has_entity_name=True,
+            original_name=None,
+            suggested_object_id=f"mia_{subentry.unique_id}",
+        )
+    return entry
+
+
+async def test_new_installation(hass: HomeAssistant, gateway: FakeGateway) -> None:
+    hass.states.async_set("switch.sala", "on")
+    entry = await start(hass, new_yaml(gateway.port))
+    assert set(hass.states.async_entity_ids("light")) == {
+        "light.emergenza",
+        "light.luce_sala",
+        "light.bagno",
+        "light.zone_sala",
+        "light.group_relax",
+    }
+    assert hass.states.get("light.zone_sala").name == "Zone Sala"
+    assert hass.states.get("light.luce_sala").name == "Luce Sala"
+    assert "power_supply" not in hass.states.get("light.emergenza").attributes
+    assert hass.states.get("sensor.dali_resi_master_configuration_version")
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert [(d.name, d.configuration_url) for d in devices] == [
+        ("DALI RESI Master", "http://127.0.0.1")
+    ]
+    assert not ir.async_get(hass).issues
+
+
+async def test_upgrade_from_version_3_0(
+    hass: HomeAssistant, gateway: FakeGateway
 ) -> None:
-    entry = await setup_gateway(())
-    flows = hass.config_entries.subentries
-    result = await flows.async_init(
-        (entry.entry_id, "lamp"), context={"source": SOURCE_USER}
-    )
-    result = await flows.async_configure(
-        result["flow_id"], {**LAMP_INPUT, "max_kelvin": 2000}
-    )
-    assert result["errors"] == {"max_kelvin": "invalid_kelvin_range"}
-    result = await flows.async_configure(result["flow_id"], LAMP_INPUT)
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert hass.states.get("light.studio").state == "on"
+    """Lights keep entity_id and area; the devices of the lamps go away."""
+    hass.states.async_set("switch.sala", "on")
+    old = version_3_0(hass, gateway.port)
+    devices, entities = dr.async_get(hass), er.async_get(hass)
+    area = ar.async_get(hass).async_create("Sala")
+    device = devices.async_get(entities.async_get("light.mia_id_0").device_id)
+    devices.async_update_device(device.id, area_id=area.id, name_by_user="La mia")
 
-    result = await flows.async_init(
-        (entry.entry_id, "lamp"), context={"source": SOURCE_USER}
-    )
-    result = await flows.async_configure(result["flow_id"], LAMP_INPUT)
-    assert result["errors"] == {"address": "address_in_use"}
+    entry = await start(hass, new_yaml(gateway.port))
+    assert entry is old
+    assert (entry.version, entry.title) == (2, "DALI RESI Master")
+    assert not entry.subentries
+    assert {e.entity_id: e.unique_id for e in entities.entities.values()} == {
+        "light.mia_id_0": "id_0",
+        "light.mia_id_1": "id_1",
+        "light.emergenza": "id_3",
+        "light.zone_sala": "zona_sala",
+        "light.group_relax": "relax",
+        "sensor.dali_resi_master_configuration_version": (
+            f"{entry.entry_id}_configuration_version"
+        ),
+    }
+    assert entities.async_get("light.mia_id_0").area_id == area.id
+    assert hass.states.get("light.mia_id_0").name == "La mia"
+    assert hass.states.get("light.mia_id_1").name == "Bagno"
+    assert hass.states.get("light.mia_id_1").state == "on"
+    left = dr.async_entries_for_config_entry(devices, entry.entry_id)
+    assert [d.name for d in left] == ["DALI RESI Master"]
 
-    subentry_id = next(iter(entry.subentries))
-    result = await entry.start_subentry_reconfigure_flow(hass, subentry_id)
-    result = await flows.async_configure(
-        result["flow_id"], {**LAMP_INPUT, "address": 0}
-    )
-    assert result["reason"] == "reconfigure_successful"
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert hass.states.get("light.studio").attributes["lamp_address"] == 0
-    assert len(er.async_get(hass).entities) == 1
+
+async def test_upgrade_without_yaml(hass: HomeAssistant, gateway: FakeGateway) -> None:
+    """Version 3.0 asked to remove the YAML: the lamps are still there."""
+    hass.states.async_set("switch.sala", "on")
+    version_3_0(hass, gateway.port)
+    await start(hass)
+    assert hass.states.get("light.mia_id_1").state == "on"
+    assert hass.states.get("light.mia_id_1").attributes["power_supply"] == "on"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "yaml_missing")
 
 
-async def test_reconfigure_gateway(
-    hass: HomeAssistant, setup_gateway, gateway: FakeGateway
+async def test_yaml_is_read_at_every_start(
+    hass: HomeAssistant, gateway: FakeGateway
 ) -> None:
-    entry = await setup_gateway()
-    await gateway.stop()
-    await gateway.start()
-    result = await entry.start_reconfigure_flow(hass)
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"],
-        {"name": "Nuovo", "host": "127.0.0.1", "port": gateway.port},
+    """Also when the gateway has changed address."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        title="Vecchio",
+        unique_id="192.0.2.1:502",
+        data=GATEWAYS_SCHEMA([new_yaml(502, host="192.0.2.1")])[0],
     )
-    assert result["reason"] == "reconfigure_successful"
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert (entry.title, entry.data["port"]) == ("Nuovo", gateway.port)
-    assert hass.states.get("light.cct").state == "on"
+    entry.add_to_hass(hass)
+    entities = er.async_get(hass)
+    entities.async_get_or_create("light", DOMAIN, "tolta", config_entry=entry)
+    config = new_yaml(gateway.port, version="1.0.1")
+    config["zones"][0]["lamps"][0]["name"] = "Nuovo nome"
+    config["zones"][0]["groups"] = []
+    assert await start(hass, config) is entry
+    assert entry.unique_id == f"127.0.0.1:{gateway.port}"
+    assert entry.title == "DALI RESI Master"
+    assert {e.unique_id for e in entities.entities.values() if e.domain == "light"} == {
+        "id_0",
+        "id_1",
+        "id_3",
+        "zona_sala",
+    }
+    version = hass.states.get("sensor.dali_resi_master_configuration_version")
+    assert version.state == "1.0.1"
 
 
-async def test_yaml_import_keeps_entities(
+async def test_old_yaml_keeps_entities(
     hass: HomeAssistant, gateway: FakeGateway
 ) -> None:
     """Version 1 entities are the same ones after the upgrade."""
@@ -125,27 +242,28 @@ async def test_yaml_import_keeps_entities(
             "light", LEGACY_DOMAIN, unique_id, suggested_object_id=name
         )
     MockConfigEntry(domain=LEGACY_DOMAIN, data={}).add_to_hass(hass)
-
-    config = {
-        DOMAIN: [
-            yaml(
-                gateway.port,
-                {"name": "Luce Sala", "slave": 0, "color_mode": "brightness"},
-                {"name": "Bagno", "slave": 1, "unique_id": "mio_id"},
-            ),
-            yaml(
-                gateway.port,
-                {"name": "Colore", "slave": 2, "color_mode": "hs"},
-                name="Stesso gateway",
-            ),
-        ]
-    }
-    assert await async_setup_component(hass, DOMAIN, config)
-    await hass.async_block_till_done(wait_background_tasks=True)
-
-    entries = hass.config_entries.async_entries(DOMAIN)
-    assert [entry.title for entry in entries] == ["Casa"]
-    assert len(entries[0].subentries) == 3
+    hass.states.async_set("switch.sala", "off")
+    entry = await start(
+        hass,
+        old_yaml(
+            gateway.port,
+            {
+                "name": "Luce Sala",
+                "slave": 0,
+                "color_mode": "brightness",
+                "switch_constraint": "switch.sala",
+                "forced_device_type": 8,
+            },
+            {"name": "Bagno", "slave": 1, "unique_id": "mio_id"},
+        ),
+        old_yaml(
+            gateway.port,
+            {"name": "Colore", "slave": 2, "color_mode": "hs"},
+            name="Stesso gateway",
+        ),
+    )
+    assert entry.title == "Casa"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert not hass.config_entries.async_entries(LEGACY_DOMAIN)
     assert {e.platform for e in registry.entities.values()} == {DOMAIN}
     assert {e.entity_id: e.unique_id for e in registry.entities.values()} == {
@@ -154,61 +272,65 @@ async def test_yaml_import_keeps_entities(
         "light.colore": "colore_2",
     }
     assert hass.states.get("light.rinominata").name == "Luce Sala"
+    assert hass.states.get("light.rinominata").attributes["power_supply"] == "off"
     assert hass.states.get("light.bagno").state == "on"
     assert hass.states.get("light.colore").attributes["color_mode"] == "brightness"
-    assert ir.async_get(hass).async_get_issue(DOMAIN, "yaml_imported")
-    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entries[0].entry_id)
-    assert len(devices) == 4
-    assert sum(device.via_device_id is not None for device in devices) == 3
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "yaml_old_format")
 
 
-async def test_yaml_is_imported_once(hass: HomeAssistant, gateway: FakeGateway) -> None:
-    config = {DOMAIN: [yaml(gateway.port, {"name": "Luce", "slave": 0})]}
-    existing = MockConfigEntry(
-        domain=DOMAIN,
-        unique_id=f"127.0.0.1:{gateway.port}",
-        data={"host": "127.0.0.1", "port": gateway.port},
+async def test_nothing_is_configured_in_the_interface(hass: HomeAssistant) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
     )
-    existing.add_to_hass(hass)
-    assert await async_setup_component(hass, DOMAIN, config)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert hass.config_entries.async_entries(DOMAIN) == [existing]
+    assert result["reason"] == "yaml_only"
 
 
-async def test_entities_of_a_legacy_config_entry(
-    hass: HomeAssistant, setup_gateway
-) -> None:
-    """The lamps of version 2 survive the removal of its config entry."""
-    legacy = MockConfigEntry(domain=LEGACY_DOMAIN, data={"host": "x"})
-    legacy.add_to_hass(hass)
-    device = dr.async_get(hass).async_get_or_create(
-        config_entry_id=legacy.entry_id, identifiers={(LEGACY_DOMAIN, "id_1")}
-    )
-    registry = er.async_get(hass)
-    registry.async_get_or_create(
-        "light",
-        LEGACY_DOMAIN,
-        "id_1",
-        suggested_object_id="mia",
-        config_entry=legacy,
-        device_id=device.id,
-    )
-    entry = await setup_gateway()
-    assert hass.states.get("light.mia").state == "on"
-    await hass.config_entries.async_remove(legacy.entry_id)
-    await hass.async_block_till_done()
-    assert hass.states.get("light.mia").state == "on"
-    assert registry.async_get("light.mia").config_entry_id == entry.entry_id
+def _wrong(change) -> dict:
+    config = new_yaml(502)
+    change(config, config["zones"][0])
+    return config
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda c, z: z["groups"][0].update(lamps=[0, 3]), "not in zone Sala"),
+        (lambda c, z: z["lamps"][1].update(address=0), "address 0 is used twice"),
+        (lambda c, z: z.update(unique_id="id_3"), "id_3 is used twice"),
+        (lambda c, z: z.pop("switch"), "needs a switch"),
+        (lambda c, z: z["lamps"][0].update(color_mode="boh"), "color_mode"),
+        (lambda c, z: z["lamps"][0].update(slave=0), "slave"),
+        (lambda c, z: z["lamps"][0].update(address=64), "at most 63"),
+        (
+            lambda c, z: c["lamps"][0].update(min_kelvin=5000, max_kelvin=3000),
+            "lower than",
+        ),
+    ],
+)
+def test_wrong_yaml(change, message: str) -> None:
+    with pytest.raises(vol.Invalid) as error:
+        GATEWAYS_SCHEMA([_wrong(change)])
+    assert message in str(error.value)
+
+
+def test_example_of_the_readme() -> None:
+    """The example can be copied as it is."""
+    from homeassistant.util.yaml import parse_yaml
+
+    readme = (Path(__file__).parent.parent / "README.md").read_text("utf-8")
+    example = readme.split("```yaml\n# Storico", 1)[1].split("```", 1)[0]
+    config = parse_yaml("# Storico" + example)
+    assert GATEWAYS_SCHEMA(config[DOMAIN])[0]["zones"]
 
 
 async def test_legacy_integration_still_running(
-    hass: HomeAssistant, setup_gateway
+    hass: HomeAssistant, gateway: FakeGateway
 ) -> None:
     """No duplicates are created next to the lamps of the old integration."""
     platform = MockEntityPlatform(hass, domain="light", platform_name=LEGACY_DOMAIN)
-    await platform.async_add_entities([MockEntity(unique_id="id_1", name="Vecchia")])
-    with pytest.raises(AssertionError):
-        await setup_gateway()
+    await platform.async_add_entities([MockEntity(unique_id="id_0", name="Vecchia")])
+    assert await async_setup_component(hass, DOMAIN, {DOMAIN: [new_yaml(gateway.port)]})
+    await hass.async_block_till_done()
     entry = hass.config_entries.async_entries(DOMAIN)[0]
     assert entry.state is ConfigEntryState.SETUP_ERROR
     assert len(er.async_get(hass).entities) == 1

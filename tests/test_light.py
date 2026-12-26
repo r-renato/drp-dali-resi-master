@@ -10,7 +10,7 @@ import pytest
 from custom_components.drp_dali_resi_master import coordinator
 from custom_components.drp_dali_resi_master.light import from_dali, to_dali
 
-from .conftest import lamp, wait_for
+from .conftest import lamp, wait_for, wait_read
 from .fake_gateway import FakeGateway
 
 
@@ -21,7 +21,7 @@ async def call(hass: HomeAssistant, service: str, entity: str, **data: object) -
 
 
 async def refresh(hass: HomeAssistant, entry, address: int) -> None:
-    for lamp_coordinator in entry.runtime_data.lamps.values():
+    for lamp_coordinator in entry.runtime_data.lamps:
         if lamp_coordinator.address == address:
             await lamp_coordinator.async_refresh()
     await hass.async_block_till_done()
@@ -144,7 +144,7 @@ async def test_poll_in_progress_does_not_undo_command(
     hass: HomeAssistant, setup_gateway, gateway: FakeGateway, monkeypatch
 ) -> None:
     entry = await setup_gateway()
-    lamp_coordinator = next(iter(entry.runtime_data.lamps.values()))
+    lamp_coordinator = next(iter(entry.runtime_data.lamps))
     original = lamp_coordinator._async_read
 
     async def slow_read():
@@ -193,9 +193,7 @@ async def test_constraint_already_on_at_startup(
     hass: HomeAssistant, setup_gateway
 ) -> None:
     hass.states.async_set("switch.power", "on")
-    await setup_gateway(
-        (lamp("Con", 1, "brightness", switch_constraint="switch.power"),)
-    )
+    await setup_gateway((lamp("Con", 1, "brightness", switch="switch.power"),))
     assert hass.states.get("light.con").state == "on"
 
 
@@ -203,19 +201,23 @@ async def test_constraint(
     hass: HomeAssistant, setup_gateway, gateway: FakeGateway
 ) -> None:
     hass.states.async_set("switch.power", "off")
-    entry = await setup_gateway(
-        (lamp("Con", 1, "brightness", switch_constraint="switch.power"),)
-    )
-    assert hass.states.get("light.con").state == "unavailable"
+    entry = await setup_gateway((lamp("Con", 1, "brightness", switch="switch.power"),))
+    con = hass.states.get("light.con")
+    assert (con.state, con.attributes["power_supply"]) == ("off", "off")
+    assert con.attributes["power_supply_entity"] == "switch.power"
     assert not [r for r in gateway.requests if "LAMP" in r]
     hass.states.async_set("switch.power", "on")
     await wait_for(lambda: hass.states.get("light.con").state == "on")
     hass.states.async_set("switch.power", "off")
     await hass.async_block_till_done()
-    assert hass.states.get("light.con").state == "unavailable"
+    assert hass.states.get("light.con").state == "off"
     gateway.requests.clear()
     await refresh(hass, entry, 1)
+    await call(hass, "turn_off", "light.con")
     assert not gateway.requests
+    hass.states.async_set("switch.power", "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.get("light.con").state == "unavailable"
 
 
 async def test_unreachable_gateway_is_retried_and_unload(
@@ -230,7 +232,7 @@ async def test_unreachable_gateway_is_retried_and_unload(
     await gateway.start(port)
     assert await hass.config_entries.async_reload(entry.entry_id)
     assert entry.state is ConfigEntryState.LOADED
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await wait_read(hass, entry)
 
 
 async def test_rejected_requests_are_repeated(
@@ -276,9 +278,7 @@ async def test_power_on_with_rejected_requests(
 ) -> None:
     monkeypatch.setattr(coordinator, "MISS_RETRY_DELAY", 0.05)
     hass.states.async_set("switch.power", "off")
-    await setup_gateway(
-        (lamp("Con", 1, "brightness", switch_constraint="switch.power"),)
-    )
+    await setup_gateway((lamp("Con", 1, "brightness", switch="switch.power"),))
     gateway.reject_next = 6
     hass.states.async_set("switch.power", "on")
     await wait_for(lambda: hass.states.get("light.con").state == "on")
@@ -291,9 +291,7 @@ async def test_command_waits_for_a_lamp_that_is_starting(
 ) -> None:
     """An automation powers the lamp and turns it on straight away."""
     hass.states.async_set("switch.power", "on")
-    await setup_gateway(
-        (lamp("Con", 0, "brightness", switch_constraint="switch.power"),)
-    )
+    await setup_gateway((lamp("Con", 0, "brightness", switch="switch.power"),))
     hass.states.async_set("switch.power", "off")
     await hass.async_block_till_done()
     gateway.lamps[0].present = False
@@ -308,9 +306,7 @@ async def test_commands_keep_their_order_while_starting(
     hass: HomeAssistant, setup_gateway, gateway: FakeGateway
 ) -> None:
     hass.states.async_set("switch.power", "on")
-    await setup_gateway(
-        (lamp("Con", 0, "brightness", switch_constraint="switch.power"),)
-    )
+    await setup_gateway((lamp("Con", 0, "brightness", switch="switch.power"),))
     hass.states.async_set("switch.power", "off")
     await hass.async_block_till_done()
     gateway.lamps[0].present = False

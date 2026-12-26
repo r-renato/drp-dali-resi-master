@@ -1,117 +1,40 @@
 {
   "config": {
-    "step": {
-      "user": {
-        "title": "RESI DALI gateway",
-        "description": "Use the TCP port of the ASCII protocol.",
-        "data": {
-          "name": "Name",
-          "host": "Host",
-          "port": "Port"
-        }
-      },
-      "reconfigure": {
-        "title": "Change the gateway",
-        "data": {
-          "name": "Name",
-          "host": "Host",
-          "port": "Port"
-        }
-      }
-    },
-    "error": {
-      "cannot_connect": "Cannot connect to the gateway",
-      "no_reply": "Connected, but there is no reply in the RESI ASCII protocol"
-    },
+    "step": {},
     "abort": {
       "already_configured": "This gateway is already configured",
-      "reconfigure_successful": "Changes saved"
+      "yaml_only": "This integration is only configured in YAML, under `{domain}`. Restart Home Assistant after each change."
     }
   },
-  "config_subentries": {
-    "lamp": {
-      "entry_type": "DALI lamp",
-      "initiate_flow": {
-        "user": "Add lamp",
-        "reconfigure": "Change lamp"
-      },
-      "step": {
-        "user": {
-          "title": "Add lamp",
-          "data": {
-            "name": "Name",
-            "address": "DALI short address",
-            "color_mode": "Lamp type",
-            "min_kelvin": "Warmest colour temperature",
-            "max_kelvin": "Coolest colour temperature",
-            "scan_interval": "Polling interval",
-            "switch_constraint": "Power switch",
-            "forced_device_type": "Forced DALI device type"
-          },
-          "data_description": {
-            "address": "From 0 to 63.",
-            "color_mode": "What the lamp can do. For RGBWW, the last two channels are DALI white and amber.",
-            "min_kelvin": "Only used by tunable white lamps.",
-            "scan_interval": "How often the lamp is read.",
-            "switch_constraint": "Entity that feeds the lamp. While it is not on, the lamp is unavailable and is not polled.",
-            "forced_device_type": "Only changes the type shown in the attributes."
-          }
-        },
-        "reconfigure": {
-          "title": "Change lamp",
-          "data": {
-            "name": "Name",
-            "address": "DALI short address",
-            "color_mode": "Lamp type",
-            "min_kelvin": "Warmest colour temperature",
-            "max_kelvin": "Coolest colour temperature",
-            "scan_interval": "Polling interval",
-            "switch_constraint": "Power switch",
-            "forced_device_type": "Forced DALI device type"
-          },
-          "data_description": {
-            "address": "From 0 to 63.",
-            "color_mode": "What the lamp can do. For RGBWW, the last two channels are DALI white and amber.",
-            "min_kelvin": "Only used by tunable white lamps.",
-            "scan_interval": "How often the lamp is read.",
-            "switch_constraint": "Entity that feeds the lamp. While it is not on, the lamp is unavailable and is not polled.",
-            "forced_device_type": "Only changes the type shown in the attributes."
-          }
-        }
-      },
-      "error": {
-        "address_in_use": "Another lamp uses this address",
-        "invalid_kelvin_range": "It must be higher than the warmest temperature"
-      },
-      "abort": {
-        "reconfigure_successful": "Changes saved"
-      }
-    }
-  },
-  "selector": {
-    "color_mode": {
-      "options": {
-        "onoff": "On/off",
-        "brightness": "Dimmable",
-        "color_temp": "Tunable white (DT8 Tc)",
-        "rgb": "RGB (DT8)",
-        "rgbw": "RGBW (DT8)",
-        "rgbww": "RGBWW (DT8)"
+  "entity": {
+    "sensor": {
+      "configuration_version": {
+        "name": "Configuration version"
       }
     }
   },
   "exceptions": {
     "command_failed": {
-      "message": "The DALI command failed: {error}"
+      "message": "DALI command failed: {error}"
+    },
+    "power_unavailable": {
+      "message": "Cannot turn on the lamps: relay {entity} is unavailable"
+    },
+    "power_failed": {
+      "message": "Cannot turn on the lamps: relay {entity} did not turn on"
     },
     "legacy_running": {
-      "message": "The previous integration `{domain}` is still running. Remove its folder and its YAML block, then restart Home Assistant."
+      "message": "The old integration `{domain}` is still running. Remove its folder and its YAML block, then restart Home Assistant."
     }
   },
   "issues": {
-    "yaml_imported": {
-      "title": "The DALI YAML configuration has been imported",
-      "description": "The gateways and lamps under `{domain}` in `configuration.yaml` are now managed from Settings > Devices & services. Changes to the YAML no longer have any effect.\n\nCheck that all the lamps are there, then remove the `{domain}` block from the YAML and restart Home Assistant."
+    "yaml_old_format": {
+      "title": "The DALI configuration uses the old format",
+      "description": "The `{domain}` block lists the lamps under `lights`. It still works, but without zones, groups and wall switches. The new format is described in the README of the integration."
+    },
+    "yaml_missing": {
+      "title": "Gateway {name} is not in the YAML",
+      "description": "Gateway {name} is no longer under `{domain}` in the YAML. It keeps working with the last configuration that was read.\n\nAdd it to the YAML again, or delete the integration entry from Settings > Devices & services, then restart Home Assistant."
     }
   }
 }

@@ -1,0 +1,130 @@
+"""Listen to the wall switches, which talk to the lamps on the DALI bus.
+
+The gateway keeps the messages seen on the bus in a ring buffer. Every read
+removes the oldest one; when there is none left the last one is repeated.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterable
+import logging
+
+from homeassistant.const import CONF_NAME, STATE_OFF, STATE_ON
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+
+from .const import DOMAIN
+from .coordinator import DaliConfigEntry, LampCoordinator, async_turn_on_lamps
+from .power import PowerSupply
+from .resi_client import ResiError
+from .resi_gateway import BusCommand, ResiGateway, decode_frame
+
+_LOGGER = logging.getLogger(__name__)
+
+INTERVAL = 0.5
+ERROR_DELAY = 5.0
+# After a longer silence the messages in the buffer are history: they must not
+# switch anything on.
+STALE_AFTER = 5.0
+
+
+class BusMonitor:
+    """Follow the commands that others send on the bus."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: DaliConfigEntry,
+        gateway: ResiGateway,
+        lamps: Iterable[LampCoordinator],
+    ) -> None:
+        """Initialise the monitor."""
+        self.hass = hass
+        self._entry = entry
+        self._gateway = gateway
+        self._lamps = list(lamps)
+
+    async def run(self) -> None:
+        """Read the messages for ever."""
+        now = self.hass.loop.time
+        last: int | None = None
+        live = False
+        read_at = now()
+        while True:
+            try:
+                telegrams = await self._gateway.read_ring(last)
+            except ResiError as err:
+                _LOGGER.debug("Bus messages not read: %s", err)
+                await asyncio.sleep(ERROR_DELAY)
+                continue
+            if now() - read_at > STALE_AFTER:
+                live = False
+            read_at = now()
+            empty = False
+            for telegram in telegrams:
+                if telegram.counter == last:
+                    empty = True
+                    break
+                last = telegram.counter
+                if telegram.received and (
+                    command := decode_frame(telegram.bits, telegram.frame)
+                ):
+                    self._async_handle(command, live)
+            if empty:
+                live = True
+                await asyncio.sleep(INTERVAL)
+
+    @callback
+    def _async_handle(self, command: BusCommand, live: bool) -> None:
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug(
+                "Command from the bus: %s%s, for %s",
+                command,
+                "" if live else " (old)",
+                ", ".join(
+                    f"{lamp.address} {lamp.config[CONF_NAME]} (power {lamp.power})"
+                    for lamp in self._lamps
+                    if lamp.is_addressed_by(command)
+                )
+                or "no known lamp",
+            )
+        to_power: dict[PowerSupply, list[LampCoordinator]] = {}
+        for lamp in self._lamps:
+            addressed = lamp.is_addressed_by(command)
+            if addressed is False:
+                continue
+            if lamp.power == STATE_ON:
+                # When it is not known if the lamp is in the group, just read it.
+                lamp.async_bus_command(command.level if live and addressed else None)
+            elif (
+                live
+                and addressed
+                and command.group is not None
+                and lamp.wall_switch_power
+                and lamp.supply
+                and lamp.power == STATE_OFF
+            ):
+                to_power.setdefault(lamp.supply, []).append(lamp)
+        for supply, lamps in to_power.items():
+            if not supply.starting:
+                self._entry.async_create_background_task(
+                    self.hass,
+                    self._async_power_on(supply, lamps, command.level),
+                    f"{DOMAIN} wall switch",
+                )
+
+    async def _async_power_on(
+        self, supply: PowerSupply, lamps: list[LampCoordinator], level: int | None
+    ) -> None:
+        """Do what the wall switch asked, once the lamps have power.
+
+        Without power the lamps did not hear it. The switch may have sent "off",
+        as it alternates on and off, but whoever touches it wants light.
+        """
+        _LOGGER.debug("Wall switch: powering %s", supply.entity_id)
+        try:
+            await supply.async_turn_on(lamps)
+            await async_turn_on_lamps(lamps, level or None)
+        except HomeAssistantError as err:
+            _LOGGER.warning("Wall switch, %s: %s", supply.entity_id, err)
