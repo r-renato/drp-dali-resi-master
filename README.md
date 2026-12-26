@@ -124,7 +124,11 @@ sparisce da Home Assistant al riavvio.
 
 ## Aggiornamento
 
-Fai prima un **backup**: dalla 3.1 non si torna alla 3.0 senza ripristinarlo.
+Fai prima un **backup**.
+
+Per tornare dalla 3.1 alla 3.0 senza ripristinarlo, rimetti la cartella della 3.0 e il
+vecchio YAML, elimina la voce dell'integrazione da Impostazioni > Dispositivi e servizi
+e riavvia: la 3.0 non sa leggere la voce della 3.1, ma la ricrea dallo YAML.
 
 **Dalla 3.0** — sostituisci la cartella dell'integrazione, passa al nuovo formato
 YAML mantenendo gli stessi `unique_id` e riavvia. Le luci conservano `entity_id`,
