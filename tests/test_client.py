@@ -146,3 +146,12 @@ async def test_colour_temperature_without_a_comma(
     gateway.glued_tc = True
     gateway.lamps[1].level, gateway.lamps[1].mirek = 254, 178
     assert await dali.get_kelvin(1) == 5618
+
+
+async def test_no_connection_after_close(gateway: FakeGateway) -> None:
+    """A late request must not take the only socket of the gateway."""
+    client = ResiClient("127.0.0.1", gateway.port, 0.3)
+    await client.request("#VERSION", "VERSION")
+    await client.close()
+    with pytest.raises(ResiConnectionError):
+        await client.request("#VERSION", "VERSION")

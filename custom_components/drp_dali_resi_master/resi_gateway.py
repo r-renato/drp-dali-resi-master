@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
-from .resi_client import ResiClient
+from .resi_client import Reply, ResiClient
 
 MASK = 255
 MASK16 = 65535
@@ -56,8 +56,9 @@ RECALL_MAX_LEVEL = 0x05
 _LAST_LIGHT_COMMAND = 0x0A
 _SCENES = range(0x10, 0x20)
 
-# Messages read from the ring buffer before leaving the gateway to the others.
-RING_BURST = 4
+# Messages read from the ring buffer before the rest of the polling goes on.
+# Reading the colour of a single lamp adds about 20 of them.
+RING_BURST = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,14 +185,23 @@ class ResiGateway:
     async def read_ring(self, last: int | None) -> list[Telegram]:
         """Read some of the messages seen on the bus, oldest first.
 
-        It stops at the message with the counter ``last``, which is repeated when
-        there are no new ones.
+        ``last`` is the counter of the last message already read. The last message
+        is repeated when there are no new ones, and it stops there.
         """
+
+        def repeated(reply: Reply) -> bool:
+            nonlocal last
+            counter = _int(reply.fields[0]) if reply.fields else None
+            if counter == last:
+                return True
+            last = counter
+            return False
+
         replies = await self.client.poll_series(
             "#CHECK TELEGRAM RING",
             "CTR",
             RING_BURST,
-            lambda reply: bool(reply.fields) and _int(reply.fields[0]) == last,
+            repeated,
         )
         telegrams = []
         for reply in replies:

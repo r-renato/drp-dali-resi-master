@@ -180,6 +180,9 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         # Bumped by every command, so that a poll that was already running
         # cannot overwrite the new state with what it read before.
         self._commands = 0
+        # Bumped by the commands that set only the level: each one makes the
+        # previous ones useless.
+        self._level_orders = 0
         # Commands to a lamp are applied in the order they were given.
         self._command_lock = asyncio.Lock()
         self._starting_until: float | None = None
@@ -480,12 +483,15 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             level = None
             for _ in range(2):
                 await self.gateway.off(self.address)
+                if superseded():
+                    break
                 level = await self._async_read_back(Query.ACTUAL_LEVEL)
                 if level in (0, MASK, None):
                     return replace(self._current, level=0)
-            return replace(self._current, level=level)
+            return replace(self._current, level=level or 0)
 
-        await self._async_command(command)
+        superseded = self._order_level()
+        await self._async_command(command, superseded=superseded)
 
     async def async_turn_on_max(self) -> None:
         """Switch the lamp on at its maximum level and check that it obeyed."""
@@ -494,6 +500,8 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             level = None
             for _ in range(2):
                 await self.gateway.recall_max(self.address)
+                if superseded():
+                    return self._current
                 level = await self._async_read_back(Query.ACTUAL_LEVEL)
                 if level == MASK:  # Still lighting up
                     level = self.max_level
@@ -507,7 +515,8 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             )
             return self._current if level is None else replace(self._current, level=0)
 
-        await self._async_command(command)
+        superseded = self._order_level()
+        await self._async_command(command, superseded=superseded)
 
     async def async_set_level(self, level: int) -> None:
         """Set the level."""
@@ -516,7 +525,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             await self.gateway.set_level(self.address, level)
             return replace(self._current, level=min(level, self.max_level))
 
-        await self._async_command(command, "level")
+        await self._async_command(command, "level", superseded=self._order_level())
 
     async def async_set_kelvin(self, kelvin: int, level: int | None) -> None:
         """Set the colour temperature; without a level keep the current one."""
@@ -546,6 +555,13 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
 
         await self._async_command(command, "level", "channels")
 
+    @callback
+    def _order_level(self) -> Callable[[], bool]:
+        """Register a level command; return if a newer one has replaced it."""
+        self._level_orders += 1
+        order = self._level_orders
+        return lambda: order != self._level_orders
+
     @property
     def max_level(self) -> int:
         """Return the maximum level set in the lamp."""
@@ -557,17 +573,25 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         return self.data or LampState()
 
     async def _async_command(
-        self, command: Callable[[], Awaitable[LampState]], *confirm: str
+        self,
+        command: Callable[[], Awaitable[LampState]],
+        *confirm: str,
+        superseded: Callable[[], bool] = lambda: False,
     ) -> None:
         """Run a command, publish the new state and schedule a check.
 
-        ``confirm`` names the values that the check must find in the lamp.
+        ``confirm`` names the values that the check must find in the lamp. The
+        command is dropped when it is ``superseded`` while it waits or runs.
         """
         self._commands += 1
         try:
             async with self._command_lock:
                 answers = await self._async_wait_started()
+                if superseded():
+                    return
                 state = await command()
+                if superseded():
+                    return
                 self._fade_checks = 0
                 self._pending = None
                 # The state of a lamp that does not answer stays unknown.

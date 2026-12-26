@@ -284,6 +284,56 @@ async def test_wall_switch(hass: HomeAssistant, kitchen, gateway: FakeGateway) -
     await wait_for(lambda: hass.states.get("light.relay").state == "on")
 
 
+async def test_wall_switch_while_the_bus_is_busy(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    """Our own messages are read as fast as they are made."""
+    entry = await kitchen(True)
+    await call(hass, "turn_on", "light.rgb")
+    gateway.delay = 0.005
+
+    async def poll() -> None:
+        while True:
+            await colour_lamp.async_refresh()
+
+    colour_lamp = entry.runtime_data.lamps[2]
+    tasks = [asyncio.create_task(poll())]
+    try:
+        await asyncio.sleep(2)
+        async with asyncio.timeout(0.8):
+            gateway.wall_switch(2, 254)
+            await wait_for(lambda: hass.states.get(TABLE).state == "on")
+        assert len(gateway.ring) < 100
+    finally:
+        for task in tasks:
+            task.cancel()
+        gateway.delay = 0
+
+
+async def test_newer_command_replaces_the_older(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    """Quick touches must not make the lamps repeat what is no longer wanted."""
+    await kitchen(True)
+    gateway.delay = 0.03
+    gateway.lamps[0].present = False  # Slow to answer: it would be repeated
+    tasks = []
+    for service in ("turn_on", "turn_off", "turn_on", "turn_off"):
+        tasks.append(asyncio.create_task(call(hass, service, ZONE_LIGHT)))
+        await asyncio.sleep(0.02)
+    await asyncio.gather(*tasks)
+    gateway.delay = 0
+    sent = [
+        request
+        for request in gateway.requests
+        if request.startswith(("#LAMP COMMAND:0=0x05", "#LAMP OFF:0"))
+    ]
+    assert sent[0] == "#LAMP COMMAND:0=0x05"
+    assert set(sent[1:]) == {"#LAMP OFF:0"}
+    assert levels(gateway) == [0, 0, 0, 0]
+    assert hass.states.get("light.rgb").state == "off"
+
+
 @pytest.mark.parametrize(("value", "level"), [(254, 254), (0, 254), (100, 100)])
 async def test_wall_switch_without_power(
     hass: HomeAssistant,

@@ -69,6 +69,8 @@ class FakeGateway:
         if self._server:
             self._server.close()
             self.drop_clients()
+            while self._writers:
+                await asyncio.sleep(0.01)
             await asyncio.sleep(0)
             self._server = None
 
@@ -134,6 +136,13 @@ class FakeGateway:
             self.record(1, 16, (int(args[0]) << 1 | 1) << 8 | values[0])
         if reply.startswith("OK:1,"):
             self.record(2, 8, int(reply.split(",")[1]))
+        if name.startswith("LAMP QUERY"):
+            # On the bus the colour of a lamp takes many messages.
+            for _ in range(5):
+                self.record(1, 16, 0xA3E9)
+                self.record(1, 16, 0xC108)
+                self.record(1, 16, (int(args[0]) << 1 | 1) << 8 | 0xFA)
+                self.record(2, 8, 254)
         return reply
 
     def record(self, flag: int, bits: int, frame: int) -> None:

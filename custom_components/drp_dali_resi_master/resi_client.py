@@ -71,6 +71,7 @@ class ResiClient:
         self._bus = asyncio.Lock()
         self._poll = asyncio.Lock()
         self._retry_at = 0.0
+        self._closed = False
         self._paced = False
         self._paced_rescues = 0
 
@@ -80,7 +81,8 @@ class ResiClient:
             await self._ensure_connected()
 
     async def close(self) -> None:
-        """Close the connection."""
+        """Close the connection for good."""
+        self._closed = True
         async with self._bus:
             await self._disconnect()
 
@@ -111,17 +113,22 @@ class ResiClient:
     async def poll_series(
         self, command: str, expect: str, limit: int, done: Callable[[Reply], bool]
     ) -> list[Reply]:
-        """Send a command up to ``limit`` times in a row, until ``done``."""
+        """Send a command up to ``limit`` times, until ``done``.
+
+        The rest of the polling waits, or it could add messages to the buffer of
+        the gateway faster than they are read. User commands pass in between.
+        """
         replies: list[Reply] = []
-        async with self._bus:
-            self._check_backoff()
-            for _ in range(limit):
-                try:
-                    reply = await self._request(command, expect)
-                except ResiCommandError:
-                    if not replies:
-                        raise
-                    break
+        async with self._poll:
+            while len(replies) < limit:
+                async with self._bus:
+                    self._check_backoff()
+                    try:
+                        reply = await self._request(command, expect)
+                    except ResiCommandError:
+                        if not replies:
+                            raise
+                        break
                 replies.append(reply)
                 if done(reply):
                     break
@@ -216,6 +223,8 @@ class ResiClient:
             if not self._reader.at_eof() and not self._writer.is_closing():
                 return
             await self._disconnect()
+        if self._closed:
+            raise ResiConnectionError("The connection has been closed")
         try:
             async with asyncio.timeout(self._timeout):
                 self._reader, self._writer = await asyncio.open_connection(
