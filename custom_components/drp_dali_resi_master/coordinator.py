@@ -38,6 +38,8 @@ POWER_ON_DELAY = 1.0
 LATE_LAMP_TIMEOUT = 1.0
 # Pause after the last command of a wall switch, which repeats it while pressed.
 BUS_COMMAND_DELAY = 0.6
+# Pause after a wall switch asked for a level, before checking that it was heard.
+BUS_LEVEL_DELAY = 0.3
 # A lamp that has just been powered ignores commands until its control gear has
 # started: hold them until it answers, but no longer than this.
 POWER_ON_TIMEOUT = 5.0
@@ -255,7 +257,11 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
 
     @callback
     def async_bus_command(self, level: int | None) -> None:
-        """Take note that somebody else commanded the lamp, then read it."""
+        """Take note that somebody else commanded the lamp, then read it.
+
+        Some lamps miss the first message after a pause. When the level is known,
+        a lamp that did not reach it gets the command again, alone and once.
+        """
         if not self.last_update_success:
             # It does not answer: it is already tried again from time to time,
             # and waiting for it would delay the others.
@@ -264,10 +270,34 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._pending = None
         self._fade_checks = 0
         if level is not None and self.data is not None:
-            self.async_set_updated_data(
-                replace(self.data, level=min(level, self.max_level))
-            )
-        self._async_schedule_verify(BUS_COMMAND_DELAY)
+            lowest = self.info.physical_min_level or 0
+            level = min(max(level, lowest), self.max_level) if level else 0
+            state = replace(self.data, level=level)
+            # A lamp that is not dimmable never gets a level in between from here.
+            if self.dimmable or level in (0, self.max_level):
+                self._pending = PendingCommand(
+                    lambda: self._async_repeat_level(level), state, ("level",)
+                )
+            self.async_set_updated_data(state)
+            self._async_schedule_verify(BUS_LEVEL_DELAY)
+        else:
+            self._async_schedule_verify(BUS_COMMAND_DELAY)
+
+    async def _async_repeat_level(self, level: int) -> LampState:
+        """Send to this lamp only what it missed of a command for its group."""
+        _LOGGER.debug(
+            "Wall switch: repeating level %s to %s (address %s)",
+            level,
+            self.name,
+            self.address,
+        )
+        if level == 0:
+            await self.gateway.off(self.address)
+        elif self.dimmable:
+            await self.gateway.set_level(self.address, level)
+        else:
+            await self.gateway.recall_max(self.address)
+        return replace(self._current, level=level)
 
     @callback
     def _async_schedule_verify(self, delay: float = VERIFY_DELAY) -> None:

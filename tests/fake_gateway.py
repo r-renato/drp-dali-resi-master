@@ -29,6 +29,7 @@ class FakeLamp:
     failure: bool = False
     ignore_off: int = 0
     groups: int = 0
+    asleep: int = 0  # Messages for its groups that it will miss
     power_on_level: int = 254
 
 
@@ -158,7 +159,9 @@ class FakeGateway:
         self.record(2, 16, (0x80 | group << 1 | command) << 8 | value)
         for lamp in self.lamps.values():
             if lamp.groups >> group & 1:
-                if not command:
+                if lamp.asleep:
+                    lamp.asleep -= 1
+                elif not command:
                     self._set(lamp, value)
                 elif lamp.level:
                     self._set(lamp, lamp.level + (10 if value == 1 else -10))

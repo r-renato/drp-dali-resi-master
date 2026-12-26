@@ -198,6 +198,63 @@ async def test_lamp_that_never_answers(
     assert hass.states.get("light.bri").state == "unavailable"
 
 
+@pytest.mark.parametrize("level", [254, 0])
+async def test_lamp_that_misses_the_wall_switch(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, level: int
+) -> None:
+    """The command is repeated once, to that lamp only."""
+    await kitchen(True)
+    gateway.wall_switch(2, 254 - level)
+    state = "off" if level else "on"
+    await wait_for(lambda: hass.states.get(TABLE).state == state)
+    await asyncio.sleep(0.4)
+    gateway.requests.clear()
+    gateway.lamps[1].asleep = 1
+    gateway.wall_switch(2, level)
+    await wait_for(lambda: gateway.lamps[1].level == level)
+    await asyncio.sleep(0.4)
+    commands = [r for r in gateway.requests if "ANSWER" not in r and "QUERY" not in r]
+    assert len(commands) == 1
+    assert commands[0].startswith("#LAMP ")
+    assert ":1" in commands[0]
+    assert levels(gateway) == [level, level, 0, 0]
+    assert hass.states.get("light.cct").state == ("on" if level else "off")
+
+
+async def test_lamps_that_heard_the_wall_switch_get_nothing(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    gateway.lamps[1].max_level = 190
+    await kitchen(True)
+    for group, value, command in ((2, 254, False), (9, 254, False), (2, 2, True)):
+        gateway.wall_switch(group, value, command=command)
+        await asyncio.sleep(0.4)
+    assert all("ANSWER" in r or "QUERY" in r for r in gateway.requests)
+
+
+async def test_newer_touch_wins_over_the_repetition(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    await kitchen(True)
+    gateway.lamps[1].asleep = 1
+    gateway.wall_switch(2, 254)
+    gateway.wall_switch(2, 0)
+    await asyncio.sleep(0.6)
+    assert levels(gateway) == [0, 0, 0, 0]
+    assert hass.states.get(TABLE).state == "off"
+    assert all("ANSWER" in r or "QUERY" in r for r in gateway.requests)
+
+
+async def test_not_dimmable_lamp_never_gets_a_level_in_between(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway
+) -> None:
+    await kitchen(True)
+    gateway.lamps[4].asleep = 1
+    gateway.wall_switch(9, 100)
+    await asyncio.sleep(0.4)
+    assert all("ANSWER" in r for r in gateway.requests)
+
+
 async def test_wall_switch_does_not_revive_a_dead_lamp(
     hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch, caplog
 ) -> None:

@@ -29,6 +29,7 @@ def _setup(
     monkeypatch.setattr(coordinator, "VERIFY_DELAY", 0.05)
     monkeypatch.setattr(coordinator, "POWER_ON_DELAY", 0.05)
     monkeypatch.setattr(coordinator, "BUS_COMMAND_DELAY", 0.05)
+    monkeypatch.setattr(coordinator, "BUS_LEVEL_DELAY", 0.05)
     monkeypatch.setattr(bus_monitor, "INTERVAL", 0.02)
     monkeypatch.setattr(bus_monitor, "ERROR_DELAY", 0.1)
     monkeypatch.setattr(resi_client, "RECONNECT_BACKOFF", 0.1)
