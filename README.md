@@ -235,6 +235,7 @@ passa ai tempi della versione 1, segnalandolo nel log.
 | `binary_sensor.py` | guasti di lampade, bus e gateway |
 | `sensor.py` | versione della configurazione, lampade con problemi |
 | `config_flow.py` | creazione della voce dallo YAML |
+| `brand/` | icona e logo mostrati da Home Assistant |
 
 ## Test
 
