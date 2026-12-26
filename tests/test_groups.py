@@ -491,3 +491,29 @@ async def test_dali_groups_are_remembered(
     assert hass.states.get("light.bri").attributes["lamp_dali_groups"] == [2]
     gateway.wall_switch(2, 254)
     await wait_for(lambda: relay.calls == 1)
+
+
+async def test_colour_is_not_read_after_a_touch(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    """It would keep the bus busy while the switch may be touched again."""
+    entry = await kitchen(True)
+    lamp_1 = next(c for c in entry.runtime_data.lamps if c.address == 1)
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: hass.states.get("light.cct").state == "on")
+    # The colour is not known yet: it is read.
+    await wait_for(lambda: "#LAMP QUERY TC:1" in gateway.requests)
+    await wait_for(lambda: lamp_1.data.kelvin is not None)
+    gateway.wall_switch(2, 0)
+    await wait_for(lambda: hass.states.get("light.cct").state == "off")
+    await asyncio.sleep(0.2)
+    gateway.requests.clear()
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: hass.states.get("light.cct").state == "on")
+    await wait_for(lambda: "#LAMP COMMAND ANSWER:1=0xA0" in gateway.requests)
+    await asyncio.sleep(0.2)
+    assert "#LAMP QUERY TC:1" not in gateway.requests
+    assert hass.states.get("light.cct").attributes["color_temp_kelvin"] == 4000
+    monkeypatch.setattr(lamp_1, "_color_paused_until", 0.0)
+    await lamp_1.async_refresh()
+    assert "#LAMP QUERY TC:1" in gateway.requests

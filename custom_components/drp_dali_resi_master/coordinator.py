@@ -44,6 +44,10 @@ LATE_LAMP_TIMEOUT = 1.0
 BUS_COMMAND_DELAY = 0.6
 # Pause after a wall switch asked for a level, before checking that it was heard.
 BUS_LEVEL_DELAY = 0.3
+# A wall switch does not change the colour. Reading it keeps the bus busy for more
+# than half a second, and another touch in the meantime can be lost: for this long
+# after a touch only the level is read.
+BUS_COLOR_PAUSE = 5.0
 # A lamp that has just been powered ignores commands until its control gear has
 # started: hold them until it answers, but no longer than this.
 POWER_ON_TIMEOUT = 5.0
@@ -200,6 +204,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._silent_since: float | None = None
         self._misses = 0
         self._fade_checks = 0
+        self._color_paused_until = 0.0
         # Bumped by every command, so that a poll that was already running
         # cannot overwrite the new state with what it read before.
         self._commands = 0
@@ -300,6 +305,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 self._pending = PendingCommand(
                     lambda: self._async_repeat_level(level), state, ("level",)
                 )
+            self._color_paused_until = self.hass.loop.time() + BUS_COLOR_PAUSE
             self.async_set_updated_data(state)
             self._async_schedule_verify(BUS_LEVEL_DELAY)
         else:
@@ -442,7 +448,9 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         level = self._settle_level(status, level, previous.level)
 
         kelvin, channels = previous.kelvin, previous.channels
-        if level != 0:
+        color_known = kelvin is not None or channels is not None
+        paused = self.hass.loop.time() < self._color_paused_until
+        if level != 0 and not (paused and color_known):
             try:
                 if self.color_mode == "color_temp":
                     kelvin = (

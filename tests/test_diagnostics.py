@@ -2,7 +2,12 @@
 
 import asyncio
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import (
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    callback,
+)
 from homeassistant.helpers import entity_registry as er
 import pytest
 
@@ -89,14 +94,14 @@ async def test_repeated_message_is_one_touch(
     await setup_gateway(wall_switches=SWITCHES)
     await listening(gateway)
     touches = []
-    stop = hass.bus.async_listen(
-        "state_changed",
-        lambda event: (
-            touches.append(event.data["new_state"].attributes["command"])
-            if event.data["entity_id"] == KITCHEN
-            else None
-        ),
-    )
+
+    @callback
+    def changed(event: Event[EventStateChangedData]) -> None:
+        if event.data["entity_id"] == KITCHEN:
+            touches.append(event.data["new_state"].attributes.get("command"))
+
+    # As a callback: otherwise it runs in a thread and the order can change.
+    stop = hass.bus.async_listen("state_changed", changed)
     for _ in range(3):
         gateway.wall_switch(2, 1, command=True)
     await wait_for(lambda: touches)
