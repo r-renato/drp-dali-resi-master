@@ -60,6 +60,9 @@
     },
     "legacy_running": {
       "message": "La vecchia integrazione `{domain}` è ancora in funzione. Rimuovi la sua cartella e il suo blocco YAML, poi riavvia Home Assistant."
+    },
+    "settings_not_applied": {
+      "message": "Alcune lampade non sono come nello YAML. Senza corrente: {no_power}. Non rispondono: {no_answer}. Con voci ancora diverse: {incomplete}. Le altre sono a posto."
     }
   },
   "issues": {
@@ -70,6 +73,12 @@
     "yaml_missing": {
       "title": "Il gateway {name} non è nello YAML",
       "description": "Il gateway {name} non compare più sotto `{domain}` nello YAML. Continua a funzionare con l'ultima configurazione letta.\n\nAggiungilo di nuovo allo YAML, oppure elimina la voce dell'integrazione da Impostazioni > Dispositivi e servizi, poi riavvia Home Assistant."
+    }
+  },
+  "services": {
+    "apply_settings": {
+      "name": "Scrivi le impostazioni dello YAML",
+      "description": "Scrive nell'alimentatore delle lampade scelte le voci di `dali` che sono diverse dallo YAML, tranne i gruppi. Le lampade devono avere corrente."
     }
   }
 }

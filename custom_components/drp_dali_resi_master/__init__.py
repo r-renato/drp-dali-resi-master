@@ -16,19 +16,21 @@ from homeassistant.const import (
     CONF_UNIQUE_ID,
     Platform,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
     issue_registry as ir,
 )
+from homeassistant.helpers.service import async_register_platform_entity_service
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 import voluptuous as vol
 
 from .binary_sensor import bus_problem_id, gateway_connection_id, lamp_problem_id
 from .bus_monitor import BusMonitor
+from .button import apply_settings_id
 from .config import GATEWAYS_SCHEMA, iter_lamps, iter_unique_ids
 from .const import (
     CONF_ADDRESS,
@@ -59,6 +61,7 @@ from .coordinator import (
 )
 from .event import lamp_event_id
 from .health import GatewayHealth
+from .light import async_apply_settings
 from .power import PowerSupply
 from .resi_client import ResiClient, ResiConnectionError, ResiError
 from .resi_gateway import ResiGateway
@@ -68,6 +71,7 @@ _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [
     Platform.BINARY_SENSOR,
+    Platform.BUTTON,
     Platform.EVENT,
     Platform.LIGHT,
     Platform.SENSOR,
@@ -81,6 +85,15 @@ CONFIG_SCHEMA = vol.Schema({DOMAIN: GATEWAYS_SCHEMA}, extra=vol.ALLOW_EXTRA)
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Bring the config entries in line with the YAML."""
+    async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        "apply_settings",
+        entity_domain=Platform.LIGHT,
+        func=async_apply_settings,
+        schema=None,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     for entry in hass.config_entries.async_entries(LEGACY_DOMAIN):
         # Version 1 could create an empty entry that did nothing.
         if CONF_HOST not in entry.data:
@@ -355,6 +368,7 @@ def _async_remove_old_entities(hass: HomeAssistant, entry: DaliConfigEntry) -> N
     expected |= {
         (Platform.SENSOR, lamps_with_problems_id(entry)),
         (Platform.SENSOR, lamps_to_set_id(entry)),
+        (Platform.BUTTON, apply_settings_id(entry)),
         (Platform.BINARY_SENSOR, bus_problem_id(entry)),
         (Platform.BINARY_SENSOR, gateway_connection_id(entry)),
     }

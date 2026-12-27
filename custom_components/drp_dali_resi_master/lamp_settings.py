@@ -1,12 +1,17 @@
 """The settings stored in a lamp, compared with those written in the YAML.
 
-They are only read: nothing here writes to the lamps.
+They are written only on request, and the DALI groups never: the wall switches
+depend on them.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from dataclasses import dataclass
+import logging
+from typing import TYPE_CHECKING, Any, Final
 
+from homeassistant.const import CONF_NAME, STATE_ON
+from homeassistant.exceptions import HomeAssistantError
 import voluptuous as vol
 
 from .const import (
@@ -17,9 +22,35 @@ from .const import (
     CONF_MAX_LEVEL,
     CONF_MIN_LEVEL,
     CONF_POWER_ON_LEVEL,
+    DOMAIN,
     MAX_DALI_GROUP,
 )
+from .resi_client import ResiCommandError, ResiError
+from .resi_gateway import Query, Store
 
+if TYPE_CHECKING:
+    from collections.abc import Collection
+
+    from .coordinator import LampCoordinator
+
+# Times that a setting is written before giving up.
+WRITE_ATTEMPTS = 3
+# Settings asked in vain, twice each, to a lamp that never answered.
+MAX_SILENCES = 2
+
+DONE = "done"
+INCOMPLETE = "incomplete"
+NO_POWER = "no_power"
+NO_ANSWER = "no_answer"
+
+_LOGGER = logging.getLogger(__name__)
+
+_LEVELS: Final = (
+    CONF_MIN_LEVEL,
+    CONF_MAX_LEVEL,
+    CONF_POWER_ON_LEVEL,
+    CONF_BUS_FAILURE_LEVEL,
+)
 MASK: Final = 255
 # What the value 255 means: the last level, or the one of that moment.
 LAST: Final = "last"
@@ -116,3 +147,141 @@ def compare(
         # The lamp cannot be set as the YAML asks.
         differences[CONF_MIN_LEVEL]["physical_min_level"] = physical_min_level
     return differences
+
+
+@dataclass(frozen=True, slots=True)
+class _Write:
+    """How to write a setting and to recognise it in the answer of the lamp."""
+
+    command: Store
+    query: Query
+    field: str  # Of LampInfo
+    value: int
+    # Fade time and rate share the same answer.
+    shift: int = 0
+    mask: int = 0xFF
+
+    def is_done(self, answer: int) -> bool:
+        return answer >> self.shift & self.mask == self.value
+
+
+def _writes(wanted: dict[str, Any]) -> dict[str, _Write]:
+    """Return the settings that can be written, the groups are not among them."""
+    writes: dict[str, _Write] = {}
+    for key, value in wanted.items():
+        if key == CONF_MAX_LEVEL:
+            write = _Write(Store.MAX_LEVEL, Query.MAX_LEVEL, key, value)
+        elif key == CONF_MIN_LEVEL:
+            write = _Write(Store.MIN_LEVEL, Query.MIN_LEVEL, key, value)
+        elif key == CONF_POWER_ON_LEVEL:
+            code = MASK if value == LAST else value
+            write = _Write(Store.POWER_ON_LEVEL, Query.POWER_ON_LEVEL, key, code)
+        elif key == CONF_BUS_FAILURE_LEVEL:
+            code = MASK if value == KEEP else value
+            write = _Write(Store.BUS_FAILURE_LEVEL, Query.BUS_FAILURE_LEVEL, key, code)
+        elif key == CONF_FADE_TIME:
+            code = FADE_TIMES.index(value)
+            write = _Write(Store.FADE_TIME, Query.FADE, "fade", code, 4, 0x0F)
+        elif key == CONF_FADE_RATE:
+            code = FADE_RATES.index(value)
+            write = _Write(Store.FADE_RATE, Query.FADE, "fade", code, 0, 0x0F)
+        else:
+            continue
+        writes[key] = write
+    return writes
+
+
+async def async_apply(lamp: LampCoordinator) -> dict[str, Any]:
+    """Write in a lamp what is different from the YAML; return what happened."""
+    try:
+        async with lamp.settings_lock:
+            return await _async_apply(lamp)
+    except ResiError as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="command_failed",
+            translation_placeholders={"error": str(err)},
+        ) from err
+
+
+async def _async_apply(lamp: LampCoordinator) -> dict[str, Any]:
+    if lamp.power != STATE_ON:
+        return {"result": NO_POWER}
+    before: dict[str, Any] = {}
+    left = _writes(lamp.wanted_settings)
+    physical_min_level = lamp.info.physical_min_level or 1
+    if CONF_MIN_LEVEL in left and left[CONF_MIN_LEVEL].value < physical_min_level:
+        # The lamp cannot do it: it would take its own minimum instead.
+        del left[CONF_MIN_LEVEL]
+    silences: int | None = 0
+    # The limits depend on each other: the one refused at first is accepted once
+    # the other has changed.
+    for _ in range(WRITE_ATTEMPTS):
+        for key, write in list(left.items()):
+            try:
+                old, new = await lamp.gateway.store(
+                    lamp.address, write.command, write.value, write.query, write.is_done
+                )
+            except ResiCommandError as err:
+                _LOGGER.debug("Address %s: %s", lamp.address, err)
+                continue
+            if old is None:
+                if silences is not None:
+                    silences += 1
+                    if silences == MAX_SILENCES:
+                        return {"result": NO_ANSWER}
+                continue
+            silences = None
+            if key not in before and not write.is_done(old):
+                before[key] = _read(write.field, old)[key]
+            if new is not None:
+                setattr(lamp.info, write.field, new)
+                if write.is_done(new):
+                    del left[key]
+        if not left:
+            break
+    lamp.async_settings_written()
+    written = {
+        key: {"before": value, "now": lamp.wanted_settings[key]}
+        for key, value in before.items()
+        if key not in left
+    }
+    if written:
+        _LOGGER.info("%s: written %s", lamp.config[CONF_NAME], written)
+    differences = lamp.setting_differences
+    return {
+        "result": (INCOMPLETE if left or differences.keys() - {CONF_GROUPS} else DONE),
+        "written": written,
+        "still_different": differences,
+    }
+
+
+def _read(field: str, value: int) -> dict[str, Any]:
+    """Return the value of a field as it is written in the YAML."""
+    values: dict[str, int | None] = dict.fromkeys((*_LEVELS, "fade", CONF_GROUPS))
+    return describe(**{**values, field: value})
+
+
+async def async_apply_all(lamps: Collection[LampCoordinator]) -> None:
+    """Write the settings of the YAML in all the lamps, one at a time."""
+    problems: dict[str, list[str]] = {}
+    for lamp in lamps:
+        if not lamp.wanted_settings:
+            continue
+        result = (await async_apply(lamp))["result"]
+        if result != DONE:
+            problems.setdefault(result, []).append(lamp.config[CONF_NAME])
+    async_raise_problems(problems)
+
+
+def async_raise_problems(problems: dict[str, list[str]]) -> None:
+    """Tell which lamps are not as written in the YAML, if any."""
+    if problems:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="settings_not_applied",
+            translation_placeholders={
+                result: ", ".join(problems.get(result, ["-"]))
+                for result in (NO_POWER, NO_ANSWER, INCOMPLETE)
+            },
+        )

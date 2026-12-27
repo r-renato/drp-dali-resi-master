@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import re
 
 NO_ANSWER = "OK:9,99,0x63"
-_REQUEST = re.compile(r"^#([A-Z ]+?)(?::(.*))?$")
+_REQUEST = re.compile(r"^#([A-Z0-9 ]+?)(?::(.*))?$")
 
 
 @dataclass
@@ -35,6 +35,8 @@ class FakeLamp:
     physical_min_level: int = 1
     bus_failure_level: int | None = 254
     fade: int = 0x07
+    dtr: int = 0
+    deaf: bool = False  # It never obeys
 
 
 class FakeGateway:
@@ -55,6 +57,8 @@ class FakeGateway:
         self.mute_next = 0
         self.reject_next = 0
         self.no_answer_next = 0
+        # Parts of the requests that the lamps will miss, once each.
+        self.missed: list[str] = []
         self.short_tc = False
         self.glued_tc = False
         self.lose_level = 0
@@ -159,6 +163,17 @@ class FakeGateway:
             return "ERR:DALI BUS ERROR"
         if name == "VERSION":
             return "VERSION:4.0.0"
+        for part in self.missed:
+            if part in request:
+                self.missed.remove(part)
+                return NO_ANSWER if "ANSWER" in request else "OK"
+        if name == "DALI CMD16":
+            frame = int(arguments, 0)
+            self.record(1, 16, frame)
+            if frame >> 8 == 0xA3:
+                for lamp in self.lamps.values():
+                    lamp.dtr = frame & 255
+            return "OK"
         handler = getattr(self, "_" + name.lower().replace(" ", "_"), None)
         if handler is None or not arguments:
             return "ERR"
@@ -225,7 +240,28 @@ class FakeGateway:
             self._set(lamp, lamp.max_level)
         return "OK"
 
-    _lamp_command_repeat = _lamp_command
+    def _lamp_command_repeat(self, addr: int, lamp: FakeLamp, values: list[int]) -> str:
+        """Store the DTR as a control gear does (IEC 62386-102)."""
+        command, value = values[0], lamp.dtr
+        if lamp.deaf or not lamp.present:
+            return "OK"
+        if command == 0x2A:
+            lamp.max_level = max(min(value, 254), lamp.min_level)
+        elif command == 0x2B:
+            lamp.min_level = min(max(value, lamp.physical_min_level), lamp.max_level)
+        elif command == 0x2C:
+            lamp.bus_failure_level = value
+        elif command == 0x2D:
+            lamp.power_on_level = value
+        elif command == 0x2E:
+            lamp.fade = min(value, 15) << 4 | lamp.fade & 15
+        elif command == 0x2F:
+            lamp.fade = lamp.fade & 0xF0 | min(max(value, 1), 15)
+        else:
+            raise AssertionError(f"unexpected {command:#x} to {addr}")
+        if lamp.level:
+            self._set(lamp, lamp.level)
+        return "OK"
 
     def _lamp_command_answer(self, _a: int, lamp: FakeLamp, values: list[int]) -> str:
         if not lamp.present:
@@ -240,6 +276,7 @@ class FakeGateway:
             0x90: status,
             0x91: 255,
             0x97: 8,
+            0x98: lamp.dtr,
             0x99: lamp.device_type,
             0x9A: lamp.physical_min_level,
             0xA0: lamp.level,

@@ -60,6 +60,9 @@
     },
     "legacy_running": {
       "message": "The old integration `{domain}` is still running. Remove its folder and its YAML block, then restart Home Assistant."
+    },
+    "settings_not_applied": {
+      "message": "Some lamps are not as in the YAML. Without power: {no_power}. No answer: {no_answer}. Still with differences: {incomplete}. The others are fine."
     }
   },
   "issues": {
@@ -70,6 +73,12 @@
     "yaml_missing": {
       "title": "Gateway {name} is not in the YAML",
       "description": "Gateway {name} is no longer under `{domain}` in the YAML. It keeps working with the last configuration that was read.\n\nAdd it to the YAML again, or delete the integration entry from Settings > Devices & services, then restart Home Assistant."
+    }
+  },
+  "services": {
+    "apply_settings": {
+      "name": "Write the settings of the YAML",
+      "description": "Writes in the control gear of the chosen lamps the `dali` settings that are different from the YAML, except the groups. The lamps must have power."
     }
   }
 }

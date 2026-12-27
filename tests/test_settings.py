@@ -62,7 +62,7 @@ async def test_differences(
     assert light["lamp_settings_differences"] == expected
 
 
-async def test_nothing_is_ever_written(
+async def test_nothing_is_written_without_a_request(
     hass: HomeAssistant, gateway: FakeGateway, setup_gateway
 ) -> None:
     await setup_gateway((lamp("Bri", 0, "brightness", dali=AS_READ),))

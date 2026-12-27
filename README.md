@@ -13,7 +13,7 @@ Ethernet, tramite il protocollo ASCII su TCP.
 - Avvisi di guasto per ogni lampada, per il bus DALI e per il gateway.
 - Tutte le entità in un solo dispositivo, il gateway.
 
-L'integrazione **non modifica mai** le impostazioni salvate nelle lampade e non
+L'integrazione modifica le impostazioni salvate nelle lampade **solo su richiesta** e non
 invia comandi ai gruppi DALI, che restano riservati ai pulsanti a muro: li legge
 soltanto, per sapere quali lampade comanda ogni pulsante.
 
@@ -191,7 +191,7 @@ Motivi: `no_answer` (alimentata ma muta da almeno 3 minuti), `lamp_failure` e
 ## Impostazioni degli alimentatori
 
 Lo YAML può dire come deve essere impostato ogni alimentatore. L'integrazione legge i valori
-e segnala le differenze: **non scrive nulla nelle lampade**.
+e segnala le differenze; le scrive nelle lampade **solo quando lo chiedi**.
 
 ```yaml
           - name: "Kitchen dining table lamp"
@@ -229,6 +229,25 @@ Tutte facoltative: una voce che manca non viene controllata.
 - I valori si leggono una volta per ogni avvio. Se li cambi con un altro programma, ricarica
   l'integrazione.
 
+### Scrivere le impostazioni nelle lampade
+
+- **Una lampada o una zona:** azione `drp_dali_resi_master.apply_settings` sulla luce, da
+  Strumenti per sviluppatori > Azioni. La risposta elenca i valori di prima e quelli nuovi.
+- **Tutte:** pulsante `button.dali_apply_yaml_settings`. Se qualcosa resta fuori, un errore
+  dice quali lampade e perché.
+
+```yaml
+action: drp_dali_resi_master.apply_settings
+target:
+  entity_id: light.kitchen_wall_lamp
+```
+
+- Si scrivono solo le voci diverse, e ogni valore viene riletto subito dopo.
+- `groups` **non viene mai scritto**: i pulsanti a muro dipendono da quello.
+- Le lampade devono avere corrente: i relè non vengono accesi apposta. Non toglierla finché
+  la scrittura non è finita.
+- Per tornare indietro rimetti nello YAML i valori di prima, riavvia e ripeti.
+
 ## Aggiornamento
 
 Fai prima un **backup**.
@@ -236,6 +255,9 @@ Fai prima un **backup**.
 Per tornare dalla 3.1 alla 3.0 senza ripristinarlo, rimetti la cartella della 3.0 e il
 vecchio YAML, elimina la voce dell'integrazione da Impostazioni > Dispositivi e servizi
 e riavvia: la 3.0 non sa leggere la voce della 3.1, ma la ricrea dallo YAML.
+
+**Dalla 3.3** — sostituisci la cartella e riavvia. Per tornare alla 3.3 basta rimettere la
+sua cartella: le impostazioni già scritte restano nelle lampade.
 
 **Dalla 3.2** — sostituisci la cartella e riavvia; il blocco `dali` è facoltativo. La
 percentuale di luminosità ora è riferita ai limiti di ogni lampada: controlla scene e
@@ -281,7 +303,8 @@ passa ai tempi della versione 1, segnalandolo nel log.
 | `power.py` | relè di alimentazione |
 | `bus_monitor.py` | ascolto dei pulsanti a muro |
 | `light.py` | lampade, zone e gruppi |
-| `lamp_settings.py` | impostazioni degli alimentatori, lette e confrontate con lo YAML |
+| `lamp_settings.py` | impostazioni degli alimentatori: confronto con lo YAML e scrittura |
+| `button.py` | pulsante che scrive le impostazioni |
 | `event.py` | pulsanti a muro come eventi |
 | `health.py` | controllo periodico di gateway e bus |
 | `binary_sensor.py` | guasti di lampade, bus e gateway |

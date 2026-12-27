@@ -137,7 +137,7 @@ class LampInfo:
     device_type: int | None = None
     version: int | None = None
     physical_min_level: int | None = None
-    # Settings: they change only with another program, while this one is stopped.
+    # Settings: changed only on request, or by another program while this is stopped.
     min_level: int | None = None
     max_level: int | None = None
     power_on_level: int | None = None
@@ -243,6 +243,8 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._level_orders = 0
         # Commands to a lamp are applied in the order they were given.
         self._command_lock = asyncio.Lock()
+        # Only one at a time writes the settings.
+        self.settings_lock = asyncio.Lock()
         self._starting_until: float | None = None
         self._pending: PendingCommand | None = None
         self._cancel_verify: CALLBACK_TYPE | None = None
@@ -777,6 +779,12 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         return compare(
             self.wanted_settings, self.settings, self.info.physical_min_level
         )
+
+    @callback
+    def async_settings_written(self) -> None:
+        """Show the new settings, and read the lamp: its light may have changed."""
+        self.async_update_listeners()
+        self._async_schedule_verify()
 
     @property
     def max_level(self) -> int:

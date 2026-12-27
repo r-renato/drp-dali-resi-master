@@ -245,6 +245,25 @@ class ResiClient:
                     break
         return replies
 
+    @asynccontextmanager
+    async def exclusive(
+        self, priority: PollPriority
+    ) -> AsyncGenerator[Callable[[str, str], Awaitable[Reply]]]:
+        """Send some requests in a row, with nothing else in between.
+
+        It waits for its turn like the polling, so not while somebody is using a
+        wall switch.
+        """
+        async with self._poll.turn(priority):
+            try:
+                async with self._bus:
+                    self._check_backoff()
+                    yield lambda command, expect: self._retry_rejected(
+                        lambda: self._request(command, expect)
+                    )
+            finally:
+                self._polled_at = self._now
+
     async def _poll_request(
         self, command: str, expect: str, priority: PollPriority
     ) -> Reply:

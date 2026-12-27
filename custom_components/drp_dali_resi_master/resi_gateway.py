@@ -6,7 +6,7 @@ Levels and colour channels are raw DALI values: 0-254, where 255 is MASK
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -49,6 +49,7 @@ class Query(IntEnum):
 
     STATUS = 0x90
     VERSION = 0x97
+    CONTENT_DTR = 0x98
     DEVICE_TYPE = 0x99
     PHYSICAL_MINIMUM = 0x9A
     ACTUAL_LEVEL = 0xA0
@@ -61,6 +62,19 @@ class Query(IntEnum):
     GROUPS_8_15 = 0xC1
 
 
+class Store(IntEnum):
+    """DALI commands that store the DTR as a setting; they are sent twice."""
+
+    MAX_LEVEL = 0x2A
+    MIN_LEVEL = 0x2B
+    BUS_FAILURE_LEVEL = 0x2C
+    POWER_ON_LEVEL = 0x2D
+    FADE_TIME = 0x2E
+    FADE_RATE = 0x2F
+
+
+# Message for all the lamps: it only fills their DTR, a temporary register.
+_SET_DTR = 0xA300
 OFF = 0x00
 RECALL_MAX_LEVEL = 0x05
 # Commands that change the light: off, up, down, steps, limits, last level...
@@ -163,9 +177,43 @@ class ResiGateway:
         self, lamp: int, query: Query, *, poll: PollPriority | None = None
     ) -> int | None:
         """Send a DALI query; None when the lamp does not answer."""
-        reply = await self.client.request(
-            f"#LAMP COMMAND ANSWER:{lamp}=0x{query:02X}", "OK", poll=poll
+        return self._answer(
+            await self.client.request(_question(lamp, query), "OK", poll=poll)
         )
+
+    async def store(
+        self,
+        lamp: int,
+        command: Store,
+        value: int,
+        query: Query,
+        is_done: Callable[[int], bool],
+    ) -> tuple[int | None, int | None]:
+        """Store a setting in one lamp, unless it is already done.
+
+        Return what ``query`` reads before and after. The value goes first to the
+        DTR, which the colour commands use too: nothing else can be sent until the
+        end. A lamp may miss any of the messages, so the DTR is read before
+        storing it: a wrong value is never stored.
+        """
+        async with self.client.exclusive(Poll.SOON) as send:
+
+            async def ask(query: Query) -> int | None:
+                return self._answer(await send(_question(lamp, query), "OK"))
+
+            before = await ask(query)
+            if before is None:
+                # It was asleep; now it is not.
+                before = await ask(query)
+            if before is None or is_done(before):
+                return before, before
+            await send(f"#DALI CMD16:0x{_SET_DTR | value:04X}", "OK")
+            if await ask(Query.CONTENT_DTR) != value:
+                return before, before
+            await send(f"#LAMP COMMAND REPEAT:{lamp}=0x{command:02X}", "OK")
+            return before, await ask(query)
+
+    def _answer(self, reply: Reply) -> int | None:
         if reply.fields and reply.fields[0] == "2":
             # Not an answer: a wall switch was touched in the meantime.
             self.client.hold_polling()
@@ -255,6 +303,10 @@ class ResiGateway:
             repeated,
         )
         return [telegram for reply in replies if (telegram := _telegram(reply))]
+
+
+def _question(lamp: int, query: Query) -> str:
+    return f"#LAMP COMMAND ANSWER:{lamp}=0x{query:02X}"
 
 
 def _telegram(reply: Reply) -> Telegram | None:

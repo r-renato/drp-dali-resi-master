@@ -1,0 +1,5 @@
+apply_settings:
+  target:
+    entity:
+      integration: drp_dali_resi_master
+      domain: light

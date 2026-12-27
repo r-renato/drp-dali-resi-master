@@ -15,7 +15,12 @@ from homeassistant.components.light import (
     LightEntity,
 )
 from homeassistant.const import CONF_NAME
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    callback,
+)
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.group import IntegrationSpecificGroup
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -29,6 +34,7 @@ from .coordinator import (
     async_turn_off_lamps,
 )
 from .entity import NamedDaliEntity
+from .lamp_settings import DONE, async_apply, async_raise_problems
 from .power import PowerSupply
 from .resi_gateway import DEVICE_TYPES, MAX_LEVEL
 
@@ -66,6 +72,24 @@ async def async_setup_entry(
     async_add_entities(DaliLightGroup(entry, group) for group in data.groups)
 
 
+async def async_apply_settings(
+    light: DaliLight | DaliLightGroup, call: ServiceCall
+) -> ServiceResponse:
+    """Write the settings of the YAML in a lamp, or in those of a group."""
+    results = {
+        lamp.config[CONF_NAME]: await async_apply(lamp)
+        for lamp in light.lamps
+        if lamp.wanted_settings
+    }
+    if not call.return_response:
+        problems: dict[str, list[str]] = {}
+        for name, outcome in results.items():
+            if outcome["result"] != DONE:
+                problems.setdefault(outcome["result"], []).append(name)
+        async_raise_problems(problems)
+    return results
+
+
 class DaliLight(CoordinatorEntity[LampCoordinator], NamedDaliEntity, LightEntity):
     """A DALI lamp."""
 
@@ -73,6 +97,7 @@ class DaliLight(CoordinatorEntity[LampCoordinator], NamedDaliEntity, LightEntity
         """Initialise the light."""
         CoordinatorEntity.__init__(self, coordinator)
         NamedDaliEntity.__init__(self, entry, DOMAIN, coordinator.config[CONF_NAME])
+        self.lamps = (coordinator,)
         self._attr_unique_id = coordinator.unique_id
         self._attr_color_mode = ColorMode(coordinator.color_mode)
         self._attr_supported_color_modes = {self._attr_color_mode}
@@ -195,7 +220,7 @@ class DaliLightGroup(NamedDaliEntity, LightEntity):
     def __init__(self, entry: DaliConfigEntry, group: LampGroup) -> None:
         """Initialise the light."""
         super().__init__(entry, DOMAIN, group.name)
-        self._lamps = group.lamps
+        self.lamps = group.lamps
         self._supply = group.supply
         self._commanding = 0
         self.group = IntegrationSpecificGroup(
@@ -211,7 +236,7 @@ class DaliLightGroup(NamedDaliEntity, LightEntity):
 
     async def async_added_to_hass(self) -> None:
         """Follow the lamps."""
-        for lamp in self._lamps:
+        for lamp in self.lamps:
             self.async_on_remove(lamp.async_add_listener(self._async_lamp_updated))
 
     @callback
@@ -223,7 +248,7 @@ class DaliLightGroup(NamedDaliEntity, LightEntity):
     @property
     def available(self) -> bool:
         """Return if at least one lamp can be used."""
-        return any(lamp.available for lamp in self._lamps)
+        return any(lamp.available for lamp in self.lamps)
 
     @property
     def is_on(self) -> bool:
@@ -240,7 +265,7 @@ class DaliLightGroup(NamedDaliEntity, LightEntity):
 
     @property
     def _lit_lamps(self) -> list[LampCoordinator]:
-        return [lamp for lamp in self._lamps if lamp.available and lamp.level]
+        return [lamp for lamp in self.lamps if lamp.available and lamp.level]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -250,10 +275,10 @@ class DaliLightGroup(NamedDaliEntity, LightEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn all the lamps on."""
         if self._supply:
-            await self._supply.async_turn_on(self._lamps)
+            await self._supply.async_turn_on(self.lamps)
         self._commanding += 1
         try:
-            await async_dim_lamps(self._lamps, kwargs.get(ATTR_BRIGHTNESS))
+            await async_dim_lamps(self.lamps, kwargs.get(ATTR_BRIGHTNESS))
         finally:
             self._commanding -= 1
             self._async_lamp_updated()
@@ -262,7 +287,7 @@ class DaliLightGroup(NamedDaliEntity, LightEntity):
         """Turn all the lamps off; the relay stays on."""
         self._commanding += 1
         try:
-            await async_turn_off_lamps(self._lamps)
+            await async_turn_off_lamps(self.lamps)
         finally:
             self._commanding -= 1
             self._async_lamp_updated()
