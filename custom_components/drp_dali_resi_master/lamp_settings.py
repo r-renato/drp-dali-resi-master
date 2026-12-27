@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from .coordinator import LampCoordinator
 
 # Times that a setting is written before giving up.
-WRITE_ATTEMPTS = 3
+WRITE_ATTEMPTS = 6
 # Settings asked in vain, twice each, to a lamp that never answered.
 MAX_SILENCES = 2
 
@@ -213,6 +213,9 @@ async def _async_apply(lamp: LampCoordinator) -> dict[str, Any]:
     if CONF_MIN_LEVEL in left and left[CONF_MIN_LEVEL].value < physical_min_level:
         # The lamp cannot do it: it would take its own minimum instead.
         del left[CONF_MIN_LEVEL]
+    off = None
+    if left.keys() & {CONF_MIN_LEVEL, CONF_MAX_LEVEL}:
+        off = await lamp.async_when_off()
     silences: int | None = 0
     # The limits depend on each other: the one refused at first is accepted once
     # the other has changed.
@@ -234,6 +237,12 @@ async def _async_apply(lamp: LampCoordinator) -> dict[str, Any]:
             silences = None
             if key not in before and not write.is_done(old):
                 before[key] = _read(write.field, old)[key]
+            if (
+                off is not None
+                and old != new
+                and key in (CONF_MIN_LEVEL, CONF_MAX_LEVEL)
+            ):
+                off = await lamp.async_stay_off(off)
             if new is not None:
                 setattr(lamp.info, write.field, new)
                 if write.is_done(new):

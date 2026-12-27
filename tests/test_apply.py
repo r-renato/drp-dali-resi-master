@@ -257,3 +257,49 @@ async def test_gateway_lost(
     assert error.value.translation_key == "command_failed"
     gateway.silent = False
     await wait_for(lambda: hass.states.get(BUTTON) is not None)
+
+
+@pytest.mark.parametrize("missed", [[], ["=0xA0"], ["LAMP OFF"]])
+async def test_a_lamp_that_is_off_stays_off(
+    hass: HomeAssistant, gateway: FakeGateway, setup_gateway, missed: list[str]
+) -> None:
+    """Some control gear light up at their new minimum."""
+    gateway.lamps[4].lit_by_minimum = True
+    wanted = {"min_level": 254, "power_on_level": 0}
+    entry = await setup_gateway((lamp("Relay", 4, "onoff", dali=wanted),))
+    gateway.missed = missed
+    result = (await apply(hass, "light.relay"))["Relay"]
+    assert (result["result"], gateway.missed) == ("done", [])
+    assert (gateway.lamps[4].level, gateway.lamps[4].min_level) == (0, 254)
+    await entry.runtime_data.lamps[0].async_refresh()
+    assert hass.states.get("light.relay").state == "off"
+
+
+async def test_a_lit_lamp_stays_lit(
+    hass: HomeAssistant, gateway: FakeGateway, setup_gateway
+) -> None:
+    gateway.lamps[4].lit_by_minimum = True
+    gateway.lamps[4].level = 254
+    await setup_gateway((lamp("Relay", 4, "onoff", dali={"min_level": 254}),))
+    await apply(hass, "light.relay")
+    assert gateway.lamps[4].level == 254
+    assert not any("OFF" in request for request in gateway.requests)
+
+
+async def test_a_lamp_switched_on_meanwhile_stays_lit(
+    hass: HomeAssistant, gateway: FakeGateway, setup_gateway
+) -> None:
+    """The touch of a wall switch comes together with the writing."""
+    gateway.lamps[4].groups = 1 << 3
+    await setup_gateway((lamp("Relay", 4, "onoff", dali={"min_level": 254}),))
+    store = gateway._lamp_command_repeat
+
+    def touched(address, device, values):
+        reply = store(address, device, values)
+        gateway.wall_switch(3, 254)
+        return reply
+
+    gateway._lamp_command_repeat = touched
+    result = (await apply(hass, "light.relay"))["Relay"]
+    assert (result["result"], gateway.lamps[4].level) == ("done", 254)
+    assert not any("OFF" in request for request in gateway.requests)

@@ -780,6 +780,32 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             self.wanted_settings, self.settings, self.info.physical_min_level
         )
 
+    async def async_when_off(self) -> int | None:
+        """Return a mark for ``async_stay_off`` if the lamp is off, or None."""
+        commands = self._commands
+        return commands if await self._async_query(Query.ACTUAL_LEVEL) == 0 else None
+
+    async def async_stay_off(self, mark: int) -> int | None:
+        """Switch off again a lamp that a new limit has lit; return the new mark.
+
+        A lamp that is off must stay so, but some control gear go to the new
+        minimum. If somebody has commanded the lamp since the mark, it is left
+        as it is, and there is no mark any more.
+        """
+        level = await self._async_query(Query.ACTUAL_LEVEL)
+        if mark != self._commands:
+            return None
+        if not level:
+            return mark
+        # A wall switch may have been touched just now.
+        if not await self.config_entry.runtime_data.bus.async_catch_up():
+            return None
+        if mark != self._commands:
+            return None
+        _LOGGER.debug("Address %s: lit by its new limits", self.address)
+        await self.async_turn_off()
+        return self._commands
+
     @callback
     def async_settings_written(self) -> None:
         """Show the new settings, and read the lamp: its light may have changed."""

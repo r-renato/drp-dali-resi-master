@@ -246,6 +246,8 @@ target:
 - `groups` **non viene mai scritto**: i pulsanti a muro dipendono da quello.
 - Le lampade devono avere corrente: i relè non vengono accesi apposta. Non toglierla finché
   la scrittura non è finita.
+- Una lampada spenta resta spenta: alcuni alimentatori si accendono quando cambia il minimo, e
+  vengono rispenti subito. Può vedersi un breve lampo.
 - Per tornare indietro rimetti nello YAML i valori di prima, riavvia e ripeti.
 
 ## Aggiornamento

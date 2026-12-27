@@ -37,6 +37,7 @@ class FakeLamp:
     fade: int = 0x07
     dtr: int = 0
     deaf: bool = False  # It never obeys
+    lit_by_minimum: bool = False  # Seen on a real one, against the standard
 
 
 class FakeGateway:
@@ -249,6 +250,8 @@ class FakeGateway:
             lamp.max_level = max(min(value, 254), lamp.min_level)
         elif command == 0x2B:
             lamp.min_level = min(max(value, lamp.physical_min_level), lamp.max_level)
+            if lamp.lit_by_minimum:
+                lamp.level = max(lamp.level, lamp.min_level)
         elif command == 0x2C:
             lamp.bus_failure_level = value
         elif command == 0x2D:
