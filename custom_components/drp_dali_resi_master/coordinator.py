@@ -29,6 +29,7 @@ from .const import (
     CONF_DALI,
     CONF_MAX_LEVEL,
     CONF_MIN_LEVEL,
+    CONF_POWER_ON_LEVEL,
     DOMAIN,
 )
 from .health import GatewayHealth
@@ -243,6 +244,8 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._level_orders = 0
         # Commands to a lamp are applied in the order they were given.
         self._command_lock = asyncio.Lock()
+        # Set when the power comes back to a lamp that must stay off.
+        self._stay_off: int | None = None
         # Only one at a time writes the settings.
         self.settings_lock = asyncio.Lock()
         self._starting_until: float | None = None
@@ -288,7 +291,10 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._silent_since = None
         self._commands += 1
         self._pending = None
+        self._stay_off = None
         if new == STATE_ON:
+            if old == STATE_OFF and self.wanted_settings.get(CONF_POWER_ON_LEVEL) == 0:
+                self._stay_off = self._commands
             self._starting_until = self.hass.loop.time() + POWER_ON_TIMEOUT
             if old == STATE_OFF and self.data is None:
                 self.async_set_updated_data(LampState(level=0))
@@ -321,6 +327,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         Some lamps miss the first message after a pause. When the level is known,
         a lamp that did not reach it gets the command again, alone and once.
         """
+        self._stay_off = None
         if not self.last_update_success:
             # It does not answer: it is already tried again from time to time,
             # and waiting for it would delay the others.
@@ -388,6 +395,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 state = await self._async_read()
             self._async_check_problems(state)
             if state is not None:
+                await self._async_check_stay_off()
                 state = await self._async_confirm(state, commands)
         except ResiError as err:
             self.error_count += 1
@@ -406,6 +414,19 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             raise UpdateFailed(f"No answer from DALI address {self.address}")
         self._misses = 0
         return state
+
+    async def _async_check_stay_off(self) -> None:
+        """Switch off a lamp that lit up with the power, against its settings.
+
+        Some control gear go to their minimum when the level for that is zero.
+        """
+        mark, self._stay_off = self._stay_off, None
+        if mark is None:
+            return
+        try:
+            await self.async_stay_off(mark)
+        except HomeAssistantError as err:
+            _LOGGER.debug("Address %s: %s", self.address, err)
 
     @callback
     def _async_check_problems(self, state: LampState | None) -> None:
@@ -786,10 +807,10 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         return commands if await self._async_query(Query.ACTUAL_LEVEL) == 0 else None
 
     async def async_stay_off(self, mark: int) -> int | None:
-        """Switch off again a lamp that a new limit has lit; return the new mark.
+        """Switch off a lamp that lit up by itself; return the new mark.
 
-        A lamp that is off must stay so, but some control gear go to the new
-        minimum. If somebody has commanded the lamp since the mark, it is left
+        Some control gear go to their minimum when it changes, or with the power.
+        If somebody has commanded the lamp since the mark, it is left
         as it is, and there is no mark any more.
         """
         level = await self._async_query(Query.ACTUAL_LEVEL)
@@ -802,7 +823,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             return None
         if mark != self._commands:
             return None
-        _LOGGER.debug("Address %s: lit by its new limits", self.address)
+        _LOGGER.debug("Address %s: it lit up by itself, switching it off", self.address)
         await self.async_turn_off()
         return self._commands
 

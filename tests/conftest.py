@@ -164,6 +164,8 @@ class FakeRelay:
                 if address not in self.dead:
                     lamp = self.gateway.lamps[address]
                     lamp.present, lamp.level = True, lamp.power_on_level
+                    if lamp.lit_by_power:
+                        lamp.level = max(lamp.level, lamp.min_level)
 
         if on:
             self._timer = self.hass.loop.call_later(self.start_delay, start)

@@ -303,3 +303,80 @@ async def test_a_lamp_switched_on_meanwhile_stays_lit(
     result = (await apply(hass, "light.relay"))["Relay"]
     assert (result["result"], gateway.lamps[4].level) == ("done", 254)
     assert not any("OFF" in request for request in gateway.requests)
+
+
+@pytest.fixture
+async def dark_zone(hass, gateway: FakeGateway, relay: FakeRelay, setup_gateway):
+    """A room without power whose lamp lights up, dim, when it gets it."""
+    device = gateway.lamps[0]
+    device.min_level, device.power_on_level, device.groups = 50, 0, 1 << 3
+    device.lit_by_power = True
+    relay.addresses = [0]
+    relay.start_delay = 0
+    relay.set(False)
+
+    async def setup(power_on_level: int):
+        zone = {
+            "name": "Zone",
+            "switch": relay.entity_id,
+            "wall_switch_power": False,
+            "groups": [],
+            "lamps": [
+                lamp("Foyer", 0, "brightness", dali={"power_on_level": power_on_level})
+            ],
+        }
+        return await setup_gateway((), (zone,))
+
+    return setup
+
+
+def offs(gateway: FakeGateway) -> int:
+    return sum("OFF" in request for request in gateway.requests)
+
+
+async def test_power_without_light(
+    hass: HomeAssistant, gateway: FakeGateway, dark_zone, relay: FakeRelay
+) -> None:
+    await dark_zone(0)
+    for times in (1, 2):
+        relay.set(True)
+        await wait_for(lambda: offs(gateway) == times)  # noqa: B023
+        await asyncio.sleep(0.3)
+        assert (gateway.lamps[0].level, offs(gateway)) == (0, times)
+        assert hass.states.get("light.foyer").state == "off"
+        assert hass.states.get(relay.entity_id).state == "on"
+        relay.set(False)
+
+
+async def test_power_with_light(
+    gateway: FakeGateway, dark_zone, relay: FakeRelay
+) -> None:
+    """Only a zero in the YAML asks for it."""
+    await dark_zone(50)
+    relay.set(True)
+    await asyncio.sleep(0.5)
+    assert (gateway.lamps[0].level, offs(gateway)) == (50, 0)
+
+
+async def test_light_asked_with_the_power(
+    hass: HomeAssistant, gateway: FakeGateway, dark_zone, relay: FakeRelay
+) -> None:
+    await dark_zone(0)
+    relay.set(True)
+    await call(hass, "turn_on", "light.foyer", brightness=255)
+    await asyncio.sleep(0.5)
+    assert (gateway.lamps[0].level, offs(gateway)) == (254, 0)
+
+
+async def test_wall_switch_touched_with_the_power(
+    hass: HomeAssistant, gateway: FakeGateway, dark_zone, relay: FakeRelay
+) -> None:
+    await dark_zone(0)
+    gateway.lamps[0].lit_by_power = False
+    gateway.lamps[0].power_on_level = 0
+    relay.set(True)
+    await asyncio.sleep(0.02)
+    gateway.wall_switch(3, 254)
+    await asyncio.sleep(0.5)
+    assert (gateway.lamps[0].level, offs(gateway)) == (254, 0)
+    assert hass.states.get("light.foyer").state == "on"

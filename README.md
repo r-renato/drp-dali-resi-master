@@ -229,6 +229,10 @@ Tutte facoltative: una voce che manca non viene controllata.
 - I valori si leggono una volta per ogni avvio. Se li cambi con un altro programma, ricarica
   l'integrazione.
 
+Con `power_on_level: 0` nello YAML, quando il relè dà corrente la lampada deve restare spenta.
+Alcuni alimentatori si accendono lo stesso, al loro minimo: l'integrazione li spegne dopo uno o
+due secondi, a meno che nel frattempo qualcuno abbia acceso la luce.
+
 ### Scrivere le impostazioni nelle lampade
 
 - **Una lampada o una zona:** azione `drp_dali_resi_master.apply_settings` sulla luce, da

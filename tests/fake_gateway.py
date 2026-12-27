@@ -37,7 +37,9 @@ class FakeLamp:
     fade: int = 0x07
     dtr: int = 0
     deaf: bool = False  # It never obeys
-    lit_by_minimum: bool = False  # Seen on a real one, against the standard
+    # Seen on real ones, against the standard.
+    lit_by_minimum: bool = False
+    lit_by_power: bool = False
 
 
 class FakeGateway:
