@@ -46,6 +46,10 @@ class FakeGateway:
         self.raw = bytearray()
         self.connections = 0
         self.unit_prefix = False
+        self.bus_delay = 0.0  # Time taken by a question on the DALI bus
+        self.on_bus = False
+        self.collisions = False
+        self.lost_touches = 0
         self.silent = False
         self.bus_fault: bool | None = False  # None: the command is not known
         self.mute_next = 0
@@ -111,9 +115,15 @@ class FakeGateway:
                         self.mute_next -= 1
                         continue
                     awake = False
-                    await asyncio.sleep(self.delay)
+                    ring = request == "#CHECK TELEGRAM RING"
+                    self.on_bus = "LAMP" in request
+                    await asyncio.sleep(
+                        self.delay if ring else self.bus_delay or self.delay
+                    )
                     prefix = "#255," if self.unit_prefix else "#"
                     reply = self._handle(request)
+                    # The gateway waits for an answer longer than the bus is busy.
+                    self.on_bus = False
                     if reply == NO_ANSWER:
                         await asyncio.sleep(self.miss_delay)
                     writer.write(f"{prefix}{reply}\r".encode())
@@ -175,6 +185,11 @@ class FakeGateway:
 
     def wall_switch(self, group: int, value: int, *, command: bool = False) -> None:
         """Somebody touches a switch: the gateway is not involved."""
+        if self.collisions and self.on_bus:
+            # The message of the switch is destroyed: nobody hears it.
+            self.lost_touches += 1
+            self.record(3, 6, 0x3E)
+            return
         self.record(2, 16, (0x80 | group << 1 | command) << 8 | value)
         for lamp in self.lamps.values():
             if lamp.groups >> group & 1:

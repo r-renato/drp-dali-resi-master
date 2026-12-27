@@ -142,6 +142,32 @@ async def test_commands_overtake_polling(
     await asyncio.gather(*polls)
 
 
+async def test_poll_queue_pause() -> None:
+    """During a pause only the wall switches go; the others keep their order."""
+    end = asyncio.get_running_loop().time() + 0.2
+    queue = PollQueue(lambda: end - asyncio.get_running_loop().time())
+    order = []
+
+    async def wait(name: str, priority: Poll) -> None:
+        async with queue.turn(priority):
+            order.append(name)
+            await asyncio.sleep(0)
+
+    tasks = [
+        asyncio.create_task(wait(name, priority))
+        for name, priority in (
+            ("routine", Poll.ROUTINE),
+            ("soon", Poll.SOON),
+            ("bus", Poll.BUS),
+            ("first", Poll.FIRST),
+        )
+    ]
+    await asyncio.sleep(0.05)
+    assert order == ["bus"]
+    await asyncio.gather(*tasks)
+    assert order == ["bus", "first", "soon", "routine"]
+
+
 async def test_poll_queue() -> None:
     """The most important first, even if it became so while it was waiting."""
     queue = PollQueue()

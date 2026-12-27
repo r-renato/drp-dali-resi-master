@@ -34,6 +34,8 @@ def _setup(
     monkeypatch.setattr(bus_monitor, "INTERVAL", 0.02)
     monkeypatch.setattr(bus_monitor, "ERROR_DELAY", 0.1)
     monkeypatch.setattr(health, "RETRY_DELAYS", (0.01, 0.01, 0.01))
+    monkeypatch.setattr(resi_client, "QUIET_TIME", 0.1)
+    monkeypatch.setattr(resi_client, "SPACE", 0.01)
     monkeypatch.setattr(resi_client, "RECONNECT_BACKOFF", 0.1)
     monkeypatch.setattr(resi_client, "REJECTED_RETRY_DELAYS", (0.01, 0.01, 0.01))
     # async_call_later defaults are bound at definition time.

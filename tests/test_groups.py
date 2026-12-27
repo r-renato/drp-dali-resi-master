@@ -9,7 +9,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 import pytest
 
-from custom_components.drp_dali_resi_master import bus_monitor, coordinator, power
+from custom_components.drp_dali_resi_master import (
+    bus_monitor,
+    coordinator,
+    power,
+    resi_client,
+)
 from custom_components.drp_dali_resi_master.light import from_dali
 from custom_components.drp_dali_resi_master.resi_gateway import BusCommand, decode_frame
 
@@ -221,6 +226,73 @@ async def test_lamp_that_misses_the_wall_switch(
     assert ":1" in commands[0]
     assert levels(gateway) == [level, level, 0, 0]
     assert hass.states.get("light.cct").state == ("on" if level else "off")
+
+
+async def test_no_question_while_a_switch_is_used(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    """A question sent together with a touch would destroy it."""
+    monkeypatch.setattr(resi_client, "QUIET_TIME", 0.4)
+    entry = await kitchen(True)
+    await asyncio.sleep(0.5)
+    gateway.bus_delay, gateway.collisions = 0.04, True
+    gateway.wall_switch(2, 254)
+    await asyncio.sleep(0.1)
+    for number in range(8):
+        for item in entry.runtime_data.lamps:
+            entry.async_create_background_task(hass, item.async_refresh(), "poll")
+        await asyncio.sleep(0.15)
+        gateway.wall_switch(2, 254 * (number % 2))
+    assert gateway.lost_touches == 0
+    assert levels(gateway) == [254, 254, 0, 0]
+    gateway.requests.clear()
+    await wait_for(lambda: any("0xA0" in r for r in gateway.requests))
+    await wait_for(lambda: hass.states.get(TABLE).state == "on")
+
+
+async def test_a_collision_is_a_touch_too(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    monkeypatch.setattr(resi_client, "QUIET_TIME", 0.4)
+    entry = await kitchen(True)
+    await asyncio.sleep(0.5)
+    gateway.record(3, 6, 0x3E)
+    await asyncio.sleep(0.1)
+    gateway.requests.clear()
+    entry.async_create_background_task(
+        hass, entry.runtime_data.lamps[0].async_refresh(), "poll"
+    )
+    await asyncio.sleep(0.15)
+    assert gateway.requests == []
+    await wait_for(lambda: bool(gateway.requests))
+
+
+async def test_commands_do_not_wait_for_the_quiet(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    await kitchen(True)
+    monkeypatch.setattr(resi_client, "QUIET_TIME", 5)
+    gateway.wall_switch(2, 0)
+    await asyncio.sleep(0.1)
+    async with asyncio.timeout(1):
+        await call(hass, "turn_on", "light.bri", brightness=100)
+    assert gateway.lamps[0].level > 0
+
+
+async def test_polling_goes_on_if_the_bus_is_never_quiet(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    entry = await kitchen(True)
+    monkeypatch.setattr(resi_client, "QUIET_TIME", 0.3)
+    monkeypatch.setattr(resi_client, "MAX_QUIET_TIME", 0.5)
+    gateway.requests.clear()
+    entry.async_create_background_task(
+        hass, entry.runtime_data.lamps[0].async_refresh(), "poll"
+    )
+    for _ in range(20):
+        gateway.record(3, 6, 0x3E)
+        await asyncio.sleep(0.05)
+    assert gateway.requests
 
 
 async def test_lamp_asleep_again_before_the_repetition(

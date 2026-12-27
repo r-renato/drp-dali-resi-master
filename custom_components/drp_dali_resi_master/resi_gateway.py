@@ -72,6 +72,11 @@ _SCENES = range(0x10, 0x20)
 RING_BURST = 64
 
 
+# Flags of the messages in the ring buffer.
+RECEIVED = 2
+COLLIDED = (3, 4)
+
+
 @dataclass(frozen=True, slots=True)
 class Telegram:
     """A message seen on the DALI bus."""
@@ -80,6 +85,14 @@ class Telegram:
     received: bool  # False when it was sent by the gateway itself
     bits: int
     frame: int
+    collided: bool = False
+
+    @property
+    def is_touch(self) -> bool:
+        """Return if it comes from a wall switch, or destroyed one of its messages."""
+        return self.collided or (
+            self.received and decode_frame(self.bits, self.frame) is not None
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +137,7 @@ class ResiGateway:
         """Initialise the gateway."""
         self.client = client
         # Held by the lamp that is being read.
-        self.reading = PollQueue()
+        self.reading = PollQueue(client.quiet_for)
 
     async def version(self) -> str:
         """Return the firmware version of the gateway."""
@@ -153,6 +166,9 @@ class ResiGateway:
         reply = await self.client.request(
             f"#LAMP COMMAND ANSWER:{lamp}=0x{query:02X}", "OK", poll=poll
         )
+        if reply.fields and reply.fields[0] == "2":
+            # Not an answer: a wall switch was touched in the meantime.
+            self.client.hold_polling()
         # Flag 1 is an 8 bit answer; a bus collision also uses it, with 0x20FF.
         if len(reply.fields) < 2 or reply.fields[0] != "1":
             return None
@@ -227,6 +243,9 @@ class ResiGateway:
             if counter == last:
                 return True
             last = counter
+            # At once, before the polling that waits for its turn goes on.
+            if (telegram := _telegram(reply)) and telegram.is_touch:
+                self.client.hold_polling()
             return False
 
         replies = await self.client.poll_series(
@@ -235,13 +254,15 @@ class ResiGateway:
             RING_BURST,
             repeated,
         )
-        telegrams = []
-        for reply in replies:
-            values = [_int(value) for value in reply.fields[:4]]
-            if len(values) == 4 and None not in values:
-                counter, flag, bits, frame = values
-                telegrams.append(Telegram(counter, flag == 2, bits, frame))  # type: ignore[arg-type]
-        return telegrams
+        return [telegram for reply in replies if (telegram := _telegram(reply))]
+
+
+def _telegram(reply: Reply) -> Telegram | None:
+    values = [_int(value) for value in reply.fields[:4]]
+    if len(values) < 4 or None in values:
+        return None
+    counter, flag, bits, frame = values
+    return Telegram(counter, flag == RECEIVED, bits, frame, flag in COLLIDED)  # type: ignore[arg-type]
 
 
 def _int(value: str) -> int | None:

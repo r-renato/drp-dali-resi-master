@@ -232,6 +232,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._reported: dict[str, float] = {}
         self._silent_since: float | None = None
         self._misses = 0
+        self._sleepy = False
         self._fade_checks = 0
         self._color_paused_until = 0.0
         # Bumped by every command, so that a poll that was already running
@@ -472,7 +473,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 return state
             # Meanwhile the lamp may have fallen asleep again, and would miss the
             # repetition too: a question wakes it up.
-            if await self._async_read_back(Query.STATUS) is not None:
+            if await self._async_query_once(Query.STATUS) is not None:
                 break
         async with self._command_lock:
             if commands != self._commands:
@@ -581,12 +582,12 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
     def _priority(self) -> Poll:
         """Return how soon the lamp must be read."""
         if self._pending or self.hass.loop.time() < self._color_paused_until:
-            return Poll.SOON
+            return Poll.FIRST if self._sleepy else Poll.SOON
         return Poll.ROUTINE
 
     async def _async_query(self, query: Query) -> int | None:
         """Query the lamp; None when it does not give a valid answer."""
-        for _ in range(QUERY_ATTEMPTS):
+        for attempt in range(QUERY_ATTEMPTS):
             try:
                 answer = await self.gateway.query(
                     self.address, query, poll=Poll.ROUTINE
@@ -595,6 +596,8 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 _LOGGER.debug("Address %s: %s", self.address, err)
                 return None
             if answer is not None:
+                # It misses what comes after a silence, wall switches included.
+                self._sleepy |= attempt > 0 and query is Query.STATUS
                 return answer
         return None
 
@@ -617,6 +620,14 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             return self.power == STATE_ON
         self._starting_until = None
         return False
+
+    async def _async_query_once(self, query: Query) -> int | None:
+        """Query the lamp once, when nobody is using the wall switches."""
+        try:
+            return await self.gateway.query(self.address, query, poll=Poll.SOON)
+        except ResiCommandError as err:
+            _LOGGER.debug("Address %s: %s", self.address, err)
+            return None
 
     async def _async_read_back(self, query: Query) -> int | None:
         """Query the lamp ahead of polling; None without a valid answer."""

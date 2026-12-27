@@ -23,7 +23,7 @@ from .resi_gateway import BusCommand, ResiGateway, decode_frame
 
 _LOGGER = logging.getLogger(__name__)
 
-INTERVAL = 0.5
+INTERVAL = 0.2
 ERROR_DELAY = 5.0
 # After a longer silence the messages in the buffer are history: they must not
 # switch anything on.

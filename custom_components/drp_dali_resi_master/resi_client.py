@@ -25,6 +25,13 @@ _REPLY = re.compile(r"^#(?:\d+,)?([A-Z0-9]+)(?::(.*))?$")
 RECONNECT_BACKOFF = 5.0
 # Paced requests needed in a row before pacing becomes the default.
 PACED_THRESHOLD = 3
+# No polling for this long after a touch of a wall switch, nor for more than the
+# second time without a break, however busy the bus is.
+QUIET_TIME = 0.8
+MAX_QUIET_TIME = 10.0
+# Then, for a while, the questions leave room for another touch between them.
+SPACED_TIME = 10.0
+SPACE = 0.15
 # Pauses before sending again a request that the gateway rejected.
 REJECTED_RETRY_DELAYS = (0.1, 0.3, 0.8)
 
@@ -61,8 +68,9 @@ class Poll(IntEnum):
     """Who goes first among the requests that nobody is waiting for."""
 
     BUS = 1  # Messages of the wall switches
-    SOON = 2  # Checks of what has just been commanded
-    ROUTINE = 3
+    FIRST = 2  # Checks of the lamps that sometimes miss a message
+    SOON = 3  # Checks of what has just been commanded
+    ROUTINE = 4
 
 
 # The importance of a request can change while it waits.
@@ -70,42 +78,58 @@ type PollPriority = Poll | Callable[[], Poll]
 
 
 class PollQueue:
-    """A lock that is given to the most important request, then to the oldest."""
+    """A lock that is given to the most important request, then to the oldest.
 
-    def __init__(self) -> None:
+    ``pause`` tells for how long only the messages of the wall switches may go.
+    Meanwhile the others wait in the queue, where they keep their importance.
+    """
+
+    def __init__(self, pause: Callable[[], float] = lambda: 0.0) -> None:
         """Initialise the lock."""
+        self._pause = pause
         self._locked = False
         self._waiting: list[tuple[PollPriority, asyncio.Future[None]]] = []
+        self._timer: asyncio.TimerHandle | None = None
 
     @asynccontextmanager
     async def turn(self, priority: PollPriority) -> AsyncGenerator[None]:
         """Hold the lock."""
-        if self._locked:
-            turn = asyncio.get_running_loop().create_future()
-            self._waiting.append((priority, turn))
-            try:
-                await turn
-            except asyncio.CancelledError:
-                if not turn.cancelled():
-                    self._next()
-                raise
-        self._locked = True
+        turn = asyncio.get_running_loop().create_future()
+        self._waiting.append((priority, turn))
+        if not self._locked:
+            self._next()
+        try:
+            await turn
+        except asyncio.CancelledError:
+            # It may have just been given the lock, or be the only one waiting.
+            if not turn.cancelled() or not self._locked:
+                self._next()
+            raise
         try:
             yield
         finally:
             self._next()
 
     def _next(self) -> None:
+        """Give the lock to somebody, or leave it free."""
+        self._locked = False
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
         self._waiting = [item for item in self._waiting if not item[1].done()]
         if not self._waiting:
-            self._locked = False
             return
-        first = min(
-            self._waiting,
-            key=lambda item: item[0]() if callable(item[0]) else item[0],
-        )
+        first = min(self._waiting, key=lambda item: _importance(item[0]))
+        if _importance(first[0]) is not Poll.BUS and (wait := self._pause()) > 0:
+            self._timer = asyncio.get_running_loop().call_later(wait, self._next)
+            return
         self._waiting.remove(first)
+        self._locked = True
         first[1].set_result(None)
+
+
+def _importance(priority: PollPriority) -> Poll:
+    return priority() if callable(priority) else priority
 
 
 class ResiClient:
@@ -121,11 +145,42 @@ class ResiClient:
         # Every exchange holds _bus. Polling also queues on _poll first, so at
         # most one poll is ever ahead of a user command.
         self._bus = asyncio.Lock()
-        self._poll = PollQueue()
+        self._poll = PollQueue(self._polling_pause)
+        self._quiet_since = self._quiet_until = self._spaced_until = 0.0
+        self._polled_at = 0.0
         self._retry_at = 0.0
         self._closed = False
         self._paced = False
         self._paced_rescues = 0
+
+    @property
+    def _now(self) -> float:
+        return asyncio.get_running_loop().time()
+
+    def hold_polling(self) -> None:
+        """Leave the DALI bus alone for a while: somebody is using a wall switch.
+
+        A question sent together with a touch destroys it, and quick touches come
+        at less than half a second from each other. The messages already seen by
+        the gateway are still read, as that does not use the bus.
+        """
+        now = self._now
+        if now >= self._quiet_until:
+            self._quiet_since = now
+        self._quiet_until = min(now + QUIET_TIME, self._quiet_since + MAX_QUIET_TIME)
+        self._spaced_until = self._quiet_until + SPACED_TIME
+
+    def quiet_for(self) -> float:
+        """Return for how long the bus must still be left alone."""
+        return self._quiet_until - self._now
+
+    def _polling_pause(self) -> float:
+        """Return how long the polling must wait."""
+        now = self._now
+        until = self._quiet_until
+        if now < self._spaced_until:
+            until = max(until, self._polled_at + SPACE)
+        return until - now
 
     async def connect(self) -> None:
         """Open the connection if it is not open."""
@@ -193,9 +248,13 @@ class ResiClient:
     async def _poll_request(
         self, command: str, expect: str, priority: PollPriority
     ) -> Reply:
-        async with self._poll.turn(priority), self._bus:
-            self._check_backoff()
-            return await self._request(command, expect)
+        async with self._poll.turn(priority):
+            try:
+                async with self._bus:
+                    self._check_backoff()
+                    return await self._request(command, expect)
+            finally:
+                self._polled_at = self._now
 
     def _check_backoff(self) -> None:
         if self._writer is None and asyncio.get_running_loop().time() < self._retry_at:
