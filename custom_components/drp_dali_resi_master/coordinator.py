@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -22,8 +23,16 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_ADDRESS, CONF_COLOR_MODE, DOMAIN
+from .const import (
+    CONF_ADDRESS,
+    CONF_COLOR_MODE,
+    CONF_DALI,
+    CONF_MAX_LEVEL,
+    CONF_MIN_LEVEL,
+    DOMAIN,
+)
 from .health import GatewayHealth
+from .lamp_settings import compare, describe
 from .power import PowerSupply
 from .resi_client import Poll, ResiCommandError, ResiError
 from .resi_gateway import MASK, MAX_LEVEL, BusCommand, Query, ResiGateway
@@ -40,6 +49,18 @@ VERIFY_DELAY = 2.0
 POWER_ON_DELAY = 1.0
 # How long a group waits for the other lamps once the first one is done.
 LATE_LAMP_TIMEOUT = 1.0
+
+# Read once from each lamp. The limits are also needed to check a command.
+SETTING_QUERIES = {
+    "min_level": Query.MIN_LEVEL,
+    "max_level": Query.MAX_LEVEL,
+    "power_on_level": Query.POWER_ON_LEVEL,
+    "bus_failure_level": Query.BUS_FAILURE_LEVEL,
+    "fade": Query.FADE,
+}
+LIMITS = ("min_level", "max_level")
+# A lamp may not know some of them: it is not asked for ever.
+SETTING_ATTEMPTS = 3
 # Pause after the last command of a wall switch, which repeats it while pressed.
 BUS_COMMAND_DELAY = 0.6
 # Pause after a wall switch asked for a level, before checking that it was heard.
@@ -116,7 +137,12 @@ class LampInfo:
     device_type: int | None = None
     version: int | None = None
     physical_min_level: int | None = None
+    # Settings: they change only with another program, while this one is stopped.
+    min_level: int | None = None
     max_level: int | None = None
+    power_on_level: int | None = None
+    bus_failure_level: int | None = None
+    fade: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +223,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self.dali_groups = dali_groups
         self.info = LampInfo()
         self.error_count = 0
+        self._setting_attempts: Counter[str] = Counter()
         self._on_dali_groups = on_dali_groups
         self._dali_groups_read = False
         # What is wrong with the lamp, None until it is known. Without power it
@@ -300,8 +327,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         self._fade_checks = 0
         self._color_paused_until = self.hass.loop.time() + BUS_COLOR_PAUSE
         if level is not None and self.data is not None:
-            lowest = self.info.physical_min_level or 0
-            level = min(max(level, lowest), self.max_level) if level else 0
+            level = self._clamp(level)
             state = replace(self.data, level=level)
             # A lamp that is not dimmable never gets a level in between from here.
             if self.dimmable or level in (0, self.max_level):
@@ -438,10 +464,16 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             return state
         # The lamp may be right: a wall switch may have been touched again just
         # before it was read. Do not undo that with the previous command.
-        if not await self.config_entry.runtime_data.bus.async_catch_up():
-            # Not known: the command still waits to be confirmed, at the next check.
-            self._async_schedule_verify()
-            return state
+        for _ in range(2):
+            if not await self.config_entry.runtime_data.bus.async_catch_up():
+                # Not known: the command still waits to be confirmed, at the next
+                # check.
+                self._async_schedule_verify()
+                return state
+            # Meanwhile the lamp may have fallen asleep again, and would miss the
+            # repetition too: a question wakes it up.
+            if await self._async_read_back(Query.STATUS) is not None:
+                break
         async with self._command_lock:
             if commands != self._commands:
                 return state
@@ -520,8 +552,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             info.version = await self._async_query(Query.VERSION)
         if info.physical_min_level is None:
             info.physical_min_level = await self._async_query(Query.PHYSICAL_MINIMUM)
-        if info.max_level is None:
-            info.max_level = await self._async_query(Query.MAX_LEVEL)
+        await self._async_read_settings()
 
         if not self._dali_groups_read:
             low = await self._async_query(Query.GROUPS_0_7)
@@ -531,6 +562,21 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
                 self.dali_groups = high << 8 | low
                 if self._on_dali_groups:
                     self._on_dali_groups(self.address, self.dali_groups)
+
+    async def _async_read_settings(self) -> None:
+        """Read once the settings, trusting only a value read twice."""
+        for name, query in SETTING_QUERIES.items():
+            if (
+                getattr(self.info, name) is not None
+                or self._setting_attempts[name] >= SETTING_ATTEMPTS
+                # A command waits to be checked: only what is needed for that.
+                or (self._pending and name not in LIMITS)
+            ):
+                continue
+            self._setting_attempts[name] += 1
+            value = await self._async_query(query)
+            if value is not None and value == await self._async_query(query):
+                setattr(self.info, name, value)
 
     def _priority(self) -> Poll:
         """Return how soon the lamp must be read."""
@@ -661,7 +707,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
 
         async def command() -> LampState:
             await self.gateway.set_level(self.address, level)
-            return replace(self._current, level=min(level, self.max_level))
+            return replace(self._current, level=self._clamp(level))
 
         await self._async_command(command, "level", superseded=self._order_level())
 
@@ -671,9 +717,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         async def command() -> LampState:
             target = level or self._current.level or self.max_level
             await self.gateway.set_kelvin(self.address, target, kelvin)
-            return replace(
-                self._current, level=min(target, self.max_level), kelvin=kelvin
-            )
+            return replace(self._current, level=self._clamp(target), kelvin=kelvin)
 
         await self._async_command(command, "level", "kelvin")
 
@@ -687,9 +731,7 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
             # An RGB lamp may have white and amber too: keep them off.
             sent = (*channels, 0, 0) if len(channels) == 3 else channels
             await self.gateway.set_channels(self.address, target, sent)
-            return replace(
-                self._current, level=min(target, self.max_level), channels=channels
-            )
+            return replace(self._current, level=self._clamp(target), channels=channels)
 
         await self._async_command(command, "level", "channels")
 
@@ -701,10 +743,65 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
         return lambda: order != self._level_orders
 
     @property
+    def wanted_settings(self) -> dict[str, Any]:
+        """Return the settings written in the YAML."""
+        return self.config.get(CONF_DALI) or {}
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        """Return the settings read from the lamp, named as in the YAML."""
+        info = self.info
+        return describe(
+            min_level=info.min_level,
+            max_level=info.max_level,
+            power_on_level=info.power_on_level,
+            bus_failure_level=info.bus_failure_level,
+            fade=info.fade,
+            groups=self.dali_groups,
+        )
+
+    @property
+    def setting_differences(self) -> dict[str, dict[str, Any]]:
+        """Return the settings that are not as written in the YAML."""
+        return compare(
+            self.wanted_settings, self.settings, self.info.physical_min_level
+        )
+
+    @property
     def max_level(self) -> int:
-        """Return the maximum level set in the lamp."""
-        level = self.info.max_level
+        """Return the maximum level set in the lamp; the YAML until it is read."""
+        level = self.info.max_level or self.wanted_settings.get(CONF_MAX_LEVEL)
         return level if level and level != MASK else MAX_LEVEL
+
+    @property
+    def min_level(self) -> int:
+        """Return the minimum level set in the lamp; the YAML until it is read."""
+        level = self.info.min_level or self.wanted_settings.get(CONF_MIN_LEVEL) or 1
+        return min(level, self.max_level)
+
+    def _clamp(self, level: int) -> int:
+        """Return the level that the lamp will take."""
+        return min(max(level, self.min_level), self.max_level) if level else 0
+
+    def to_level(self, brightness: int) -> int:
+        """Convert 0-255 to the levels of this lamp, from its minimum to its maximum.
+
+        A value that is not zero never switches the lamp off.
+        """
+        steps = self.max_level - self.min_level + 1
+        return self._clamp(
+            max(1, self.min_level - 1 + round(brightness * steps / 255))
+            if brightness
+            else 0
+        )
+
+    @property
+    def brightness(self) -> int | None:
+        """Return the level as 0-255, inside the minimum and maximum of the lamp."""
+        if not (level := self.level):
+            return level
+        steps = self.max_level - self.min_level + 1
+        return round((self._clamp(level) - self.min_level + 1) * 255 / steps)
 
     @property
     def _current(self) -> LampState:
@@ -752,8 +849,20 @@ class LampCoordinator(DataUpdateCoordinator[LampState]):
 async def async_turn_on_lamps(
     lamps: Collection[LampCoordinator], level: int | None
 ) -> None:
-    """Turn on some lamps that have power."""
+    """Turn on some lamps that have power, at a DALI level."""
     await _async_all(lamps, lambda lamp: lamp.async_turn_on(level))
+
+
+async def async_dim_lamps(
+    lamps: Collection[LampCoordinator], brightness: int | None
+) -> None:
+    """Turn on some lamps that have power, each one inside its own limits."""
+    await _async_all(
+        lamps,
+        lambda lamp: lamp.async_turn_on(
+            None if brightness is None else lamp.to_level(brightness)
+        ),
+    )
 
 
 async def async_turn_off_lamps(lamps: Collection[LampCoordinator]) -> None:

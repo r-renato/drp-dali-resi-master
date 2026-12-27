@@ -2,6 +2,7 @@
 
 import asyncio
 from itertools import pairwise
+import re
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -13,7 +14,7 @@ from custom_components.drp_dali_resi_master.light import from_dali
 from custom_components.drp_dali_resi_master.resi_gateway import BusCommand, decode_frame
 
 from .conftest import FakeRelay, lamp, wait_for
-from .fake_gateway import FakeGateway
+from .fake_gateway import NO_ANSWER, FakeGateway
 
 ZONE = {
     "name": "Kitchen",
@@ -111,7 +112,7 @@ async def test_group_commands(
 
     await call(hass, "turn_on", "light.bri", brightness=from_dali(27))
     assert levels(gateway) == [27, 127, 127, 254]
-    assert hass.states.get(TABLE).attributes["brightness"] == from_dali(77)
+    assert hass.states.get(TABLE).attributes["brightness"] == 78
     await call(hass, "turn_off", TABLE)
     assert levels(gateway) == [0, 0, 127, 254]
     assert hass.states.get(TABLE).state == "off"
@@ -220,6 +221,40 @@ async def test_lamp_that_misses_the_wall_switch(
     assert ":1" in commands[0]
     assert levels(gateway) == [level, level, 0, 0]
     assert hass.states.get("light.cct").state == ("on" if level else "off")
+
+
+async def test_lamp_asleep_again_before_the_repetition(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, monkeypatch
+) -> None:
+    """A lamp that sleeps after a silence would miss the repetition as well."""
+    entry = await kitchen(True)
+    gateway.wall_switch(2, 254)
+    await wait_for(lambda: hass.states.get(TABLE).state == "on")
+    await asyncio.sleep(0.4)
+    bus = entry.runtime_data.bus
+    catch_up, handle, heard = bus.async_catch_up, gateway._handle, 0.0
+
+    async def slow_catch_up() -> bool:
+        done = await catch_up()
+        await asyncio.sleep(0.2)
+        return done
+
+    def sleepy(request: str) -> str:
+        nonlocal heard
+        if not re.match(r"#LAMP [A-Z ]+:1(=|$)", request):
+            return handle(request)
+        now = asyncio.get_running_loop().time()
+        asleep, heard = now - heard > 0.15, now
+        if asleep:
+            return NO_ANSWER if "ANSWER" in request else "OK"
+        return handle(request)
+
+    monkeypatch.setattr(bus, "async_catch_up", slow_catch_up)
+    monkeypatch.setattr(gateway, "_handle", sleepy)
+    gateway.lamps[1].asleep = 1
+    gateway.wall_switch(2, 0)
+    await wait_for(lambda: gateway.lamps[1].level == 0)
+    await wait_for(lambda: hass.states.get("light.cct").state == "off")
 
 
 async def test_lamps_that_heard_the_wall_switch_get_nothing(
@@ -436,6 +471,18 @@ async def test_wall_switch_without_power(
     assert levels(gateway) == [level, level, 0, 0]
     assert relay.calls == 1
     assert hass.states.get(TABLE).state == "on"
+
+
+async def test_wall_switch_without_power_uses_dali_levels(
+    hass: HomeAssistant, kitchen, gateway: FakeGateway, relay: FakeRelay
+) -> None:
+    """The level sent by a switch is not a brightness: it is not converted."""
+    gateway.lamps[0].min_level = 50
+    entry = await kitchen(True)
+    await wait_for(lambda: entry.runtime_data.lamps[0].info.min_level == 50)
+    relay.set(False)
+    gateway.wall_switch(2, 100)
+    await wait_for(lambda: levels(gateway) == [100, 100, 0, 0])
 
 
 async def test_long_press_without_power(

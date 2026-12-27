@@ -53,6 +53,10 @@ class Query(IntEnum):
     PHYSICAL_MINIMUM = 0x9A
     ACTUAL_LEVEL = 0xA0
     MAX_LEVEL = 0xA1
+    MIN_LEVEL = 0xA2
+    POWER_ON_LEVEL = 0xA3
+    BUS_FAILURE_LEVEL = 0xA4
+    FADE = 0xA5
     GROUPS_0_7 = 0xC0
     GROUPS_8_15 = 0xC1
 

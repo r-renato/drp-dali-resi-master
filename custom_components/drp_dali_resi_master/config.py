@@ -23,6 +23,7 @@ import voluptuous as vol
 from .const import (
     CONF_ADDRESS,
     CONF_COLOR_MODE,
+    CONF_DALI,
     CONF_DALI_GROUP,
     CONF_GROUPS,
     CONF_LAMPS,
@@ -46,6 +47,7 @@ from .const import (
     MIN_SCAN_INTERVAL,
     SUPPORTED_COLOR_MODES,
 )
+from .lamp_settings import SETTINGS_SCHEMA
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -70,6 +72,7 @@ _LAMP_SCHEMA = vol.All(
             vol.Optional(CONF_SCAN_INTERVAL): _SCAN_INTERVAL,
             vol.Optional(CONF_MIN_KELVIN, default=DEFAULT_MIN_KELVIN): _KELVIN,
             vol.Optional(CONF_MAX_KELVIN, default=DEFAULT_MAX_KELVIN): _KELVIN,
+            vol.Optional(CONF_DALI): SETTINGS_SCHEMA,
         }
     ),
     _kelvin_range,

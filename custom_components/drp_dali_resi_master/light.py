@@ -25,8 +25,8 @@ from .coordinator import (
     DaliConfigEntry,
     LampCoordinator,
     LampGroup,
+    async_dim_lamps,
     async_turn_off_lamps,
-    async_turn_on_lamps,
 )
 from .entity import NamedDaliEntity
 from .power import PowerSupply
@@ -93,8 +93,7 @@ class DaliLight(CoordinatorEntity[LampCoordinator], NamedDaliEntity, LightEntity
     @property
     def brightness(self) -> int | None:
         """Return the brightness."""
-        level = self.coordinator.level
-        return None if level is None else from_dali(level)
+        return self.coordinator.brightness
 
     @property
     def color_temp_kelvin(self) -> int | None:
@@ -158,13 +157,19 @@ class DaliLight(CoordinatorEntity[LampCoordinator], NamedDaliEntity, LightEntity
                 if groups is None
                 else [group for group in range(16) if groups >> group & 1]
             ),
+            "lamp_settings": self.coordinator.settings,
+            "lamp_settings_differences": self.coordinator.setting_differences,
         }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the lamp on."""
         coordinator = self.coordinator
         await coordinator.async_power_on()
-        level = to_dali(kwargs[ATTR_BRIGHTNESS]) if ATTR_BRIGHTNESS in kwargs else None
+        level = (
+            coordinator.to_level(kwargs[ATTR_BRIGHTNESS])
+            if ATTR_BRIGHTNESS in kwargs
+            else None
+        )
         if ATTR_COLOR_TEMP_KELVIN in kwargs:
             await coordinator.async_set_kelvin(
                 int(kwargs[ATTR_COLOR_TEMP_KELVIN]), level
@@ -230,8 +235,8 @@ class DaliLightGroup(NamedDaliEntity, LightEntity):
         """Return the average brightness of the dimmable lamps that are on."""
         if not (lit := self._lit_lamps):
             return None
-        levels = [lamp.level or 0 for lamp in lit if lamp.dimmable]
-        return from_dali(round(sum(levels) / len(levels))) if levels else 255
+        values = [lamp.brightness or 0 for lamp in lit if lamp.dimmable]
+        return round(sum(values) / len(values)) if values else 255
 
     @property
     def _lit_lamps(self) -> list[LampCoordinator]:
@@ -244,12 +249,11 @@ class DaliLightGroup(NamedDaliEntity, LightEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn all the lamps on."""
-        level = to_dali(kwargs[ATTR_BRIGHTNESS]) if ATTR_BRIGHTNESS in kwargs else None
         if self._supply:
             await self._supply.async_turn_on(self._lamps)
         self._commanding += 1
         try:
-            await async_turn_on_lamps(self._lamps, level)
+            await async_dim_lamps(self._lamps, kwargs.get(ATTR_BRIGHTNESS))
         finally:
             self._commanding -= 1
             self._async_lamp_updated()

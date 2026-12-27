@@ -108,6 +108,7 @@ drp_dali_resi_master:
 | `color_mode` | `onoff`, `brightness`, `color_temp`, `rgb`, `rgbw` o `rgbww` |
 | `scan_interval` | solo se diverso da quello del gateway |
 | `min_kelvin`, `max_kelvin` | intervallo di una lampada `color_temp` (predefinito 1000-10000) |
+| `dali` | impostazioni che l'alimentatore deve avere, vedi [sotto](#impostazioni-degli-alimentatori) |
 
 **Pulsante a muro** (`wall_switches`, facoltativo)
 
@@ -131,6 +132,8 @@ sparisce da Home Assistant al riavvio.
   relè; `lamp_dali_groups` i gruppi DALI letti dalla lampada; `group_entities` le
   lampade di una zona o di un gruppo.
 - **Lampade `onoff`:** in un gruppo portato al 30% vengono accese e basta.
+- **Luminosità:** 1-100% copre il campo tra il minimo e il massimo impostati in ogni
+  lampada: 100% è il suo massimo, 1% il suo minimo.
 - **Luminosità di un gruppo:** media delle lampade dimmerabili accese.
 - **Messaggi persi:** alcune lampade perdono il primo messaggio dopo una pausa. Se una
   lampada non segue il suo pulsante, il comando viene ripetuto una volta solo a lei.
@@ -182,6 +185,47 @@ Motivi: `no_answer` (alimentata ma muta da almeno 3 minuti), `lamp_failure` e
 - Se il problema è del bus o del gateway, le lampade non vengono incolpate.
 - Il bus viene controllato ogni minuto e segnalato alla seconda lettura di fila.
 
+## Impostazioni degli alimentatori
+
+Lo YAML può dire come deve essere impostato ogni alimentatore. L'integrazione legge i valori
+e segnala le differenze: **non scrive nulla nelle lampade**.
+
+```yaml
+          - name: "Kitchen dining table lamp"
+            unique_id: "kitchen_table"
+            address: 10
+            color_mode: brightness
+            dali:
+              min_level: 50
+              max_level: 190
+              power_on_level: 0
+              bus_failure_level: 0
+              fade_time: 1
+              fade_rate: 45
+              groups: [2]
+```
+
+| Chiave | |
+|---|---|
+| `min_level`, `max_level` | limiti, in livelli DALI 1-254 |
+| `power_on_level` | livello quando torna corrente: 0-254 o `last` (l'ultimo) |
+| `bus_failure_level` | livello se il bus DALI si guasta: 0-254 o `keep` (resta com'è) |
+| `fade_time` | dissolvenza in secondi: 0, 0.7, 1, 1.4, 2, 2.8, 4, 5.7, 8, 11.3, 16, 22.6, 32, 45.3, 64, 90.5 |
+| `fade_rate` | livelli al secondo tenendo premuto un pulsante: 358, 253, 179, 127, 89, 63, 45, 32, 22, 16, 11, 8, 6, 4, 3 |
+| `groups` | gruppi DALI della lampada; `[]` = nessuno |
+
+Tutte facoltative: una voce che manca non viene controllata.
+
+- `sensor.dali_lamps_different_from_yaml` dice quante lampade sono diverse; quali e in che
+  cosa sono in `differences`. In `not_read` ci sono quelle ancora da leggere, per esempio
+  perché il relè è spento.
+- Ogni luce ha gli attributi `lamp_settings` (valori letti, con le stesse chiavi dello YAML) e
+  `lamp_settings_differences`.
+- `physical_min_level` in una differenza: lo YAML chiede un minimo più basso di quello che
+  l'alimentatore può dare.
+- I valori si leggono una volta per ogni avvio. Se li cambi con un altro programma, ricarica
+  l'integrazione.
+
 ## Aggiornamento
 
 Fai prima un **backup**.
@@ -189,6 +233,10 @@ Fai prima un **backup**.
 Per tornare dalla 3.1 alla 3.0 senza ripristinarlo, rimetti la cartella della 3.0 e il
 vecchio YAML, elimina la voce dell'integrazione da Impostazioni > Dispositivi e servizi
 e riavvia: la 3.0 non sa leggere la voce della 3.1, ma la ricrea dallo YAML.
+
+**Dalla 3.2** — sostituisci la cartella e riavvia; il blocco `dali` è facoltativo. La
+percentuale di luminosità ora è riferita ai limiti di ogni lampada: controlla scene e
+automazioni che impostano un valore. Per tornare alla 3.2 togli `dali`, che non conosce.
 
 **Dalla 3.1** — sostituisci la cartella e riavvia: le nuove entità compaiono da sole. Per
 gli eventi dei pulsanti aggiungi `wall_switches` allo YAML. Per tornare alla 3.1 rimetti la
@@ -230,6 +278,7 @@ passa ai tempi della versione 1, segnalandolo nel log.
 | `power.py` | relè di alimentazione |
 | `bus_monitor.py` | ascolto dei pulsanti a muro |
 | `light.py` | lampade, zone e gruppi |
+| `lamp_settings.py` | impostazioni degli alimentatori, lette e confrontate con lo YAML |
 | `event.py` | pulsanti a muro come eventi |
 | `health.py` | controllo periodico di gateway e bus |
 | `binary_sensor.py` | guasti di lampade, bus e gateway |

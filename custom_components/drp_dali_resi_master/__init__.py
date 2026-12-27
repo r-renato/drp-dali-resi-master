@@ -62,7 +62,7 @@ from .health import GatewayHealth
 from .power import PowerSupply
 from .resi_client import ResiClient, ResiConnectionError, ResiError
 from .resi_gateway import ResiGateway
-from .sensor import configuration_version_id, lamps_with_problems_id
+from .sensor import configuration_version_id, lamps_to_set_id, lamps_with_problems_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -354,6 +354,7 @@ def _async_remove_old_entities(hass: HomeAssistant, entry: DaliConfigEntry) -> N
         expected.add((Platform.SENSOR, configuration_version_id(entry)))
     expected |= {
         (Platform.SENSOR, lamps_with_problems_id(entry)),
+        (Platform.SENSOR, lamps_to_set_id(entry)),
         (Platform.BINARY_SENSOR, bus_problem_id(entry)),
         (Platform.BINARY_SENSOR, gateway_connection_id(entry)),
     }

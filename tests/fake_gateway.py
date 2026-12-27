@@ -32,6 +32,9 @@ class FakeLamp:
     groups: int = 0
     asleep: int = 0  # Messages for its groups that it will miss
     power_on_level: int = 254
+    physical_min_level: int = 1
+    bus_failure_level: int | None = 254
+    fade: int = 0x07
 
 
 class FakeGateway:
@@ -223,10 +226,13 @@ class FakeGateway:
             0x91: 255,
             0x97: 8,
             0x99: lamp.device_type,
-            0x9A: lamp.min_level,
+            0x9A: lamp.physical_min_level,
             0xA0: lamp.level,
             0xA1: lamp.max_level,
             0xA2: lamp.min_level,
+            0xA3: lamp.power_on_level,
+            0xA4: lamp.bus_failure_level,
+            0xA5: lamp.fade,
             0xC0: lamp.groups & 255,
             0xC1: lamp.groups >> 8,
         }
