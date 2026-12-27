@@ -138,7 +138,7 @@ sparisce da Home Assistant al riavvio.
 - **Messaggi persi:** alcune lampade perdono il primo messaggio dopo una pausa. Se una
   lampada non segue il suo pulsante, il comando viene ripetuto una volta solo a lei.
 - **Tocchi ravvicinati:** una domanda sul bus nello stesso istante di un tocco lo distrugge.
-  Dopo ogni tocco le letture si fermano per 0,8 secondi, poi riprendono più distanziate. I
+  Dopo ogni tocco le letture si fermano per 1,5 secondi, poi riprendono più distanziate. I
   comandi di Home Assistant non aspettano.
 - **Pulsanti a muro:** le lampade di ogni pulsante si conoscono dopo la prima
   lettura a relè acceso; da allora sono ricordate. Il pulsante alterna acceso e

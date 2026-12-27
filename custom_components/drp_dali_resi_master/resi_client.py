@@ -27,8 +27,8 @@ RECONNECT_BACKOFF = 5.0
 PACED_THRESHOLD = 3
 # No polling for this long after a touch of a wall switch, nor for more than the
 # second time without a break, however busy the bus is.
-QUIET_TIME = 0.8
-MAX_QUIET_TIME = 10.0
+QUIET_TIME = 1.5
+MAX_QUIET_TIME = 30.0
 # Then, for a while, the questions leave room for another touch between them.
 SPACED_TIME = 10.0
 SPACE = 0.15
@@ -160,8 +160,8 @@ class ResiClient:
     def hold_polling(self) -> None:
         """Leave the DALI bus alone for a while: somebody is using a wall switch.
 
-        A question sent together with a touch destroys it, and quick touches come
-        at less than half a second from each other. The messages already seen by
+        A question sent together with a touch destroys it, and who tries a switch
+        touches it again within half a second to a second and a half. The messages already seen by
         the gateway are still read, as that does not use the bus.
         """
         now = self._now
